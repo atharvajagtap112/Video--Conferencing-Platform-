@@ -17,6 +17,10 @@ dist-ssr
 .env.*
 !.env.example
 
+# Local tooling artifacts
+.playwright-mcp/
+screenshots/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
