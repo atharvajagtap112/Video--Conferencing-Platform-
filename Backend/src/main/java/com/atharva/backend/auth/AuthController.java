@@ -23,7 +23,6 @@ public class AuthController {
 
     @PostMapping("/login")
     public ResponseEntity<AuthResponse> login(@RequestBody LoginRequest req) {
-        System.out.println(req.getUsername());
         return ResponseEntity.ok(authService.login(req));
     }
 }

@@ -3,10 +3,15 @@ bind_addresses:
   - 0.0.0.0
 
 rtc:
-  port_range_start: 7882
-  port_range_end: 7882
-  use_external_ip: false
+  # Single UDP port with mux — handles many participants on one port.
+  udp_port: 7882
   tcp_port: 7881
+  # Running inside Docker: don't use STUN external-IP discovery.
+  use_external_ip: false
+  # Advertise an address the browser can actually reach. 127.0.0.1 works for
+  # browsers on THIS machine. For other devices on your LAN, change this to
+  # this machine's LAN IP (e.g. 192.168.1.x).
+  node_ip: 127.0.0.1
 
 keys:
   devkey: devsecret_this_is_a_long_secret_key_for_livekit_server_32chars

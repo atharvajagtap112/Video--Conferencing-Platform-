@@ -106,6 +106,8 @@ export function useSignaling() {
             senderUsername: signal.senderUsername,
             text: signal.payload as string,
             timestamp: new Date(),
+            // If targetUsername is set, the backend delivered this only to us.
+            targetUsername: signal.targetUsername,
           };
           dispatch(addChatMessage(chatMsg));
           break;
@@ -166,20 +168,22 @@ export function useSignaling() {
   );
 
   const sendChatMessage = useCallback(
-    (text: string) => {
+    (text: string, targetUsername?: string) => {
       if (!text.trim()) return;
+      const trimmed = text.trim();
 
       // Add locally immediately for instant feedback
       const localMsg: ChatMessage = {
         id: `${Date.now()}-${user?.username}`,
         senderUsername: user?.username ?? "You",
-        text: text.trim(),
+        text: trimmed,
         timestamp: new Date(),
+        targetUsername: targetUsername ?? null,
       };
       dispatch(addChatMessage(localMsg));
 
-      // Broadcast to room
-      sendSignal(SignalType.CHAT_MESSAGE, text.trim());
+      // Private (to one user) when targetUsername is set, else broadcast.
+      sendSignal(SignalType.CHAT_MESSAGE, trimmed, targetUsername);
     },
     [dispatch, sendSignal, user?.username]
   );

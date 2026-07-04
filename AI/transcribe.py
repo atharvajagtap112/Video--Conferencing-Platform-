@@ -4,6 +4,11 @@ import os
 import sys
 from faster_whisper import WhisperModel
 
+# Force UTF-8 stdout/stderr so transcripts with non-cp1252 chars
+# (smart quotes, accents, emoji) don't crash print() on Windows.
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)

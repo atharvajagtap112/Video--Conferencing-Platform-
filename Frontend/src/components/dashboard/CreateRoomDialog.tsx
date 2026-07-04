@@ -16,6 +16,9 @@ import {
 import { roomApi } from "@/api/room.api";
 import { useLiveKit } from "@/hooks/useLiveKit";
 
+const inputCls =
+  "border-white/10 bg-white/[0.03] focus-visible:ring-violet-500/60 focus-visible:ring-offset-transparent";
+
 export function CreateRoomDialog() {
   const { joinRoom } = useLiveKit();
   const [open, setOpen] = useState(false);
@@ -57,15 +60,28 @@ export function CreateRoomDialog() {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="lg" className="gap-2">
+        <Button
+          size="lg"
+          className="w-full gap-2 border-0 text-white transition-transform duration-200 hover:-translate-y-0.5 active:translate-y-0 focus-visible:ring-2 focus-visible:ring-violet-400/70"
+          style={{
+            background: "linear-gradient(180deg, #6d5cf0, #4f3fd6)",
+            boxShadow:
+              "0 1px 0 0 rgba(255,255,255,0.18) inset, 0 12px 30px -12px rgba(91,75,229,0.7)",
+          }}
+        >
           <Plus className="h-5 w-5" />
-          New Meeting
+          New meeting
         </Button>
       </DialogTrigger>
 
-      <DialogContent className="sm:max-w-[425px]">
+      <DialogContent
+        className="sm:max-w-[425px] border-white/10 bg-[#0e0b1c]/95 backdrop-blur-xl"
+        style={{ boxShadow: "0 30px 70px -36px rgba(91,75,229,0.55)" }}
+      >
         <DialogHeader>
-          <DialogTitle>Create a New Meeting</DialogTitle>
+          <DialogTitle className="ms-display text-xl font-bold tracking-[-0.02em]">
+            Create a New Meeting
+          </DialogTitle>
           <DialogDescription>
             Set up your meeting room. You&apos;ll be joined automatically as the
             host.
@@ -86,6 +102,7 @@ export function CreateRoomDialog() {
                 required
                 disabled={isCreating}
                 autoFocus
+                className={inputCls}
               />
             </div>
 
@@ -104,6 +121,7 @@ export function CreateRoomDialog() {
                   }))
                 }
                 disabled={isCreating}
+                className={inputCls}
               />
               <p className="text-xs text-muted-foreground">
                 Between 2 and 500 participants
@@ -117,10 +135,20 @@ export function CreateRoomDialog() {
               variant="outline"
               onClick={() => setOpen(false)}
               disabled={isCreating}
+              className="border-white/10 bg-white/[0.03] hover:bg-white/[0.06]"
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={isCreating || !form.title.trim()}>
+            <Button
+              type="submit"
+              disabled={isCreating || !form.title.trim()}
+              className="gap-2 border-0 text-white transition-transform duration-200 hover:-translate-y-0.5 active:translate-y-0 focus-visible:ring-2 focus-visible:ring-violet-400/70 disabled:translate-y-0 disabled:opacity-60"
+              style={{
+                background: "linear-gradient(180deg, #6d5cf0, #4f3fd6)",
+                boxShadow:
+                  "0 1px 0 0 rgba(255,255,255,0.18) inset, 0 12px 30px -12px rgba(91,75,229,0.7)",
+              }}
+            >
               {isCreating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (

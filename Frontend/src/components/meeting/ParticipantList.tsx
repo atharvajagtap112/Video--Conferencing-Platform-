@@ -44,8 +44,11 @@ export function ParticipantList() {
           const isLocal =
             participant.identity === localParticipant.identity;
           const name = participant.name || participant.identity;
-          const hasHandRaised = handRaisedUsers.includes(
-            participant.identity
+          const hasHandRaised = handRaisedUsers.some(
+            (u) =>
+              u.toLowerCase() === participant.identity.toLowerCase() ||
+              (!!participant.name &&
+                u.toLowerCase() === participant.name.toLowerCase())
           );
 
           return (

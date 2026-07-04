@@ -30,9 +30,17 @@ api.interceptors.response.use(
   (error) => {
     if (axios.isAxiosError(error)) {
       const status = error.response?.status;
+      const data = error.response?.data;
       const message =
-        (error.response?.data as { message?: string })?.message ||
-        error.message;
+        (typeof data === "string"
+          ? data
+          : (data as { message?: string })?.message) || error.message;
+
+      // Login/signup failures are not "session expired" — let the forms show
+      // the field-level error themselves instead of clearing auth here.
+      if (error.config?.url?.includes("/api/auth/")) {
+        return Promise.reject(error);
+      }
 
       if (status === 401) {
         // Token expired or invalid — clear auth

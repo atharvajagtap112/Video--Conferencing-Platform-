@@ -5,6 +5,7 @@ import {
   ConnectionStateToast,
   useLocalParticipant,
 } from "@livekit/components-react";
+import { Track, type DisconnectReason } from "livekit-client";
 import { useAppSelector } from "@/store";
 import { useLiveKit } from "@/hooks/useLiveKit";
 import { useSignaling } from "@/hooks/useSignaling";
@@ -32,7 +33,9 @@ function RecordingManager() {
         let micTrack = null;
         
         while (attempts < 10 && !micTrack) {
-          micTrack = localParticipant.getTrackPublication("microphone");
+          micTrack = localParticipant.getTrackPublication(
+            Track.Source.Microphone
+          );
           if (!micTrack || !micTrack.track) {
             console.log(`Waiting for mic track... attempt ${attempts + 1}`);
             await new Promise(resolve => setTimeout(resolve, 500));
@@ -79,9 +82,12 @@ export function VideoStage() {
 
   const { sendChatMessage, raiseHand, lowerHand } = useSignaling();
 
-  const handleDisconnected = useCallback(() => {
-    onDisconnected();
-  }, [onDisconnected]);
+  const handleDisconnected = useCallback(
+    (reason?: DisconnectReason) => {
+      onDisconnected(reason);
+    },
+    [onDisconnected]
+  );
 
   const handleLeave = useCallback(async () => {
     if (meetingRecorder.isActive()) {

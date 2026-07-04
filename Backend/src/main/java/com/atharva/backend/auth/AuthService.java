@@ -4,8 +4,10 @@ import com.atharva.backend.auth.dto.AuthResponse;
 import com.atharva.backend.auth.dto.LoginRequest;
 import com.atharva.backend.auth.dto.SignupRequest;
 import com.atharva.backend.auth.entity.User;
+import com.atharva.backend.Exception.FieldValidationException;
 import com.atharva.backend.repository.UserRepository;
 import lombok.AllArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -20,10 +22,12 @@ public class AuthService {
 
     public AuthResponse signup(SignupRequest req) {
         if (userRepository.existsByUsername(req.getUsername())) {
-            throw new IllegalArgumentException("Username already taken");
+            throw new FieldValidationException(
+                    "username", "This username is already taken", HttpStatus.CONFLICT);
         }
         if (userRepository.existsByEmail(req.getEmail())) {
-            throw new IllegalArgumentException("Email already registered");
+            throw new FieldValidationException(
+                    "email", "An account with this email already exists", HttpStatus.CONFLICT);
         }
 
         User user = User.builder()
@@ -40,13 +44,13 @@ public class AuthService {
 
 
     public AuthResponse login(LoginRequest req) {
-        // Try to find user by username first, then by email
-        User user = userRepository.findByUsername(req.getUsername())
-                .or(() -> userRepository.findByEmail(req.getUsername()))
-                .orElseThrow(() -> new IllegalArgumentException("Invalid credentials"));
+        User user = userRepository.findByEmail(req.getEmail())
+                .orElseThrow(() -> new FieldValidationException(
+                        "email", "No account found with this email", HttpStatus.UNAUTHORIZED));
 
         if (!passwordEncoder.matches(req.getPassword(), user.getPasswordHash())) {
-            throw new IllegalArgumentException("Invalid credentials");
+            throw new FieldValidationException(
+                    "password", "Incorrect password", HttpStatus.UNAUTHORIZED);
         }
 
         String token = jwtService.generateToken(user.getId(), user.getUsername());

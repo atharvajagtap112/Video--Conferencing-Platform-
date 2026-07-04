@@ -19,6 +19,18 @@ public class MeetingAiPipelineService {
     private final LocalWhisperService whisper;
     private final GeminiSummaryService gemini;
 
+    /** Valid, empty summary used when nobody spoke (matches Gemini's JSON shape). */
+    private static final String EMPTY_SUMMARY_JSON = """
+            {
+              "executiveSummary": "No speech was detected in this meeting, so there is nothing to summarize.",
+              "keyPoints": [],
+              "decisions": [],
+              "actionItems": [],
+              "risks": [],
+              "openQuestions": [],
+              "followUps": []
+            }""";
+
     public MeetingAiPipelineService(
             MeetingTranscriptRepository transcriptRepo,
             MeetingSummaryRepository summaryRepo,
@@ -87,7 +99,21 @@ public class MeetingAiPipelineService {
             String transcript = whisper.transcribe(audioFilePath);
 
             if (transcript == null || transcript.isBlank()) {
-                throw new RuntimeException("Whisper returned empty transcript");
+                // Nobody spoke — a silent meeting is a valid outcome, not a failure.
+                // Complete with an empty summary and skip Gemini (nothing to send).
+                log.info("No speech detected for meeting {} — completing with empty summary", meetingId);
+
+                tr.setTranscriptText("");
+                tr.setStatus(JobStatus.COMPLETED);
+                transcriptRepo.save(tr);
+
+                sm.setSummaryJson(EMPTY_SUMMARY_JSON);
+                sm.setModel("none");
+                sm.setStatus(JobStatus.COMPLETED);
+                summaryRepo.save(sm);
+
+                deleteRecordingFile(audioFilePath);
+                return;
             }
 
             tr.setTranscriptText(transcript);

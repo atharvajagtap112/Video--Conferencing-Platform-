@@ -28,4 +28,6 @@ export interface ChatMessage {
   senderUsername: string;
   text: string;
   timestamp: Date;
-}  
+  // Set when this is a direct (private) message; null/undefined = sent to everyone.
+  targetUsername?: string | null;
+}

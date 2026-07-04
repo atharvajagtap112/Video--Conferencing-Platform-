@@ -38,8 +38,18 @@ interface ControlBarProps {
   onRaiseHand: () => void;
   onLowerHand: () => void;
 
-  
+
 }
+
+// Modern control-bar button styles (used with variant="ghost" so no flat fill leaks through).
+const ctrlBase =
+  "h-12 w-12 rounded-full border transition-transform duration-200 hover:-translate-y-0.5 active:translate-y-0 focus-visible:ring-2 focus-visible:ring-violet-400/60";
+const ctrlIdle =
+  "border-white/10 bg-white/[0.06] text-white hover:bg-white/[0.12] hover:text-white";
+const ctrlActive =
+  "border-violet-400/40 bg-violet-500/25 text-violet-50 hover:bg-violet-500/35 hover:text-violet-50";
+const ctrlDanger =
+  "border-red-400/30 bg-red-500/90 text-white hover:bg-red-500 hover:text-white";
 
 export function ControlBar({
   onLeave,
@@ -175,15 +185,15 @@ export function ControlBar({
       </div>
 
       {/* Center: Main controls */}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/20 px-2 py-1.5 backdrop-blur-md">
         {/* Mic */}
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant={isMicOn ? "meeting" : "meeting-danger"}
+              variant="ghost"
               size="icon-lg"
               onClick={toggleMic}
-              className="rounded-full"
+              className={cn(ctrlBase, isMicOn ? ctrlIdle : ctrlDanger)}
             >
               {isMicOn ? (
                 <Mic className="h-5 w-5" />
@@ -199,10 +209,10 @@ export function ControlBar({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant={isCamOn ? "meeting" : "meeting-danger"}
+              variant="ghost"
               size="icon-lg"
               onClick={toggleCamera}
-              className="rounded-full"
+              className={cn(ctrlBase, isCamOn ? ctrlIdle : ctrlDanger)}
             >
               {isCamOn ? (
                 <Video className="h-5 w-5" />
@@ -220,10 +230,10 @@ export function ControlBar({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant={isScreenSharing ? "meeting-success" : "meeting"}
+              variant="ghost"
               size="icon-lg"
               onClick={toggleScreenShare}
-              className="rounded-full"
+              className={cn(ctrlBase, isScreenSharing ? ctrlActive : ctrlIdle)}
             >
               {isScreenSharing ? (
                 <ScreenShareOff className="h-5 w-5" />
@@ -241,10 +251,10 @@ export function ControlBar({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant={isHandRaised ? "meeting-success" : "meeting"}
+              variant="ghost"
               size="icon-lg"
               onClick={handleToggleHand}
-              className={cn("rounded-full", isHandRaised && "animate-pulse")}
+              className={cn(ctrlBase, isHandRaised ? ctrlActive : ctrlIdle)}
             >
               <Hand className="h-5 w-5" />
             </Button>
@@ -258,11 +268,16 @@ export function ControlBar({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant="meeting-danger"
+              variant="ghost"
               size="icon-lg"
               onClick={isHost ? handleClose : handleLeave}
-              className="rounded-full ml-2"
-               disabled={isSubmitting}
+              className={cn(ctrlBase, ctrlDanger, "ml-1")}
+              disabled={isSubmitting}
+              style={{
+                background: "linear-gradient(180deg, #f0556f, #d6324f)",
+                boxShadow:
+                  "0 1px 0 0 rgba(255,255,255,0.18) inset, 0 10px 24px -12px rgba(214,50,79,0.8)",
+              }}
             >
               {isHost ? (
                 <DoorClosed className="h-5 w-5" />
@@ -283,14 +298,20 @@ export function ControlBar({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant={isChatOpen ? "secondary" : "ghost"}
+              variant="ghost"
               size="icon"
               onClick={() => dispatch(toggleChat())}
-              className="relative"
+              className={cn(
+                "relative rounded-full border transition-transform duration-200 hover:-translate-y-0.5 active:translate-y-0",
+                isChatOpen ? ctrlActive : ctrlIdle
+              )}
             >
               <MessageSquare className="h-4 w-4" />
               {unreadChatCount > 0 && !isChatOpen && (
-                <span className="absolute -top-1 -right-1 h-5 w-5 flex items-center justify-center bg-primary text-[10px] font-bold text-white rounded-full">
+                <span
+                  className="absolute -top-1 -right-1 h-5 w-5 flex items-center justify-center text-[10px] font-bold text-white rounded-full"
+                  style={{ background: "linear-gradient(180deg, #6d5cf0, #4f3fd6)" }}
+                >
                   {unreadChatCount > 9 ? "9+" : unreadChatCount}
                 </span>
               )}
@@ -303,9 +324,13 @@ export function ControlBar({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant={isParticipantListOpen ? "secondary" : "ghost"}
+              variant="ghost"
               size="icon"
               onClick={() => dispatch(toggleParticipantList())}
+              className={cn(
+                "rounded-full border transition-transform duration-200 hover:-translate-y-0.5 active:translate-y-0",
+                isParticipantListOpen ? ctrlActive : ctrlIdle
+              )}
             >
               <Users className="h-4 w-4" />
             </Button>

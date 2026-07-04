@@ -2,15 +2,16 @@
 
 # 🎥 MeetSpace — Video Conferencing Platform
 
-**A production-grade Google Meet / Zoom alternative built from scratch**
+**A production-grade Google Meet / Zoom alternative with AI meeting summaries, built from scratch**
 
-Spring Boot · React · LiveKit · WebRTC · MySQL · WebSockets
+Spring Boot · React · LiveKit · WebRTC · MySQL · WebSockets · Whisper · Gemini
 
 [![Java](https://img.shields.io/badge/Java-21-orange?style=for-the-badge&logo=openjdk)](https://openjdk.org/)
 [![Spring Boot](https://img.shields.io/badge/Spring_Boot-3.2-6DB33F?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=for-the-badge&logo=typescript)](https://www.typescriptlang.org/)
 [![LiveKit](https://img.shields.io/badge/LiveKit-SFU-FF6B6B?style=for-the-badge)](https://livekit.io/)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python)](https://www.python.org/)
 [![TailwindCSS](https://img.shields.io/badge/Tailwind-3.4-38B2AC?style=for-the-badge&logo=tailwindcss)](https://tailwindcss.com/)
 
 </div>
@@ -20,8 +21,10 @@ Spring Boot · React · LiveKit · WebRTC · MySQL · WebSockets
 ## 📖 Table of Contents
 
 - [Overview](#-overview)
+- [System Design Diagram](#-system-design-diagram)
 - [Why SFU? Architecture Deep Dive](#-why-sfu-architecture-deep-dive)
 - [System Architecture](#-system-architecture)
+- [AI Meeting Summaries Pipeline](#-ai-meeting-summaries-pipeline)
 - [Data Flow — Step by Step](#-data-flow--step-by-step)
 - [Dual Token Authentication](#-dual-token-authentication)
 - [Dual WebSocket Connections](#-dual-websocket-connections)
@@ -33,15 +36,35 @@ Spring Boot · React · LiveKit · WebRTC · MySQL · WebSockets
 - [Getting Started](#-getting-started)
 - [Environment Variables](#-environment-variables)
 - [Features](#-features)
-- [Screenshots](#-screenshots)
 
 ---
 
 ## 🌟 Overview
 
-MeetSpace is a **full-stack video conferencing platform** that replicates the core functionality of Google Meet and Zoom. It supports real-time video/audio streaming, screen sharing, in-call chat, hand raising, participant management, and role-based controls — all built with a clear separation between business logic and media routing.
+MeetSpace is a **full-stack video conferencing platform** that replicates the core functionality of Google Meet and Zoom — and goes one step further with **automatic AI meeting summaries**. It supports real-time video/audio streaming, screen sharing, in-call chat, hand raising, participant management, role-based controls, and post-meeting transcription + summarization — all built with a clear separation between business logic and media routing.
 
-The key architectural decision is the use of a **Selective Forwarding Unit (SFU)** via LiveKit, which means the Spring Boot server **never touches video/audio data**. It only handles authentication, room management, and signaling.
+The project is composed of **four cooperating services**:
+
+| Service | Role | Stack |
+|---------|------|-------|
+| **Frontend** | UI, in-call experience, records meeting audio | React 19 + Vite + TypeScript |
+| **Backend** | Auth, rooms, signaling, AI pipeline orchestration | Spring Boot 3.2 + MySQL |
+| **LiveKit** | SFU media routing + Egress recording (self-hosted via Docker, or LiveKit Cloud) | LiveKit Server (Go) |
+| **AI** | Speech-to-text transcription | Python + faster-whisper, summarized by Google Gemini |
+
+The key architectural decision is the use of a **Selective Forwarding Unit (SFU)** via LiveKit, which means the Spring Boot server **never touches video/audio data** in real time. It only handles authentication, room management, signaling, and — after a meeting ends — running the transcription + summarization pipeline on the uploaded recording.
+
+---
+
+## 🗺 System Design Diagram
+
+<div align="center">
+
+![MeetSpace System Design](docs/system-design.png)
+
+*High-level system design — Frontend, Spring Boot backend, LiveKit SFU, and the AI transcription/summary pipeline.*
+
+</div>
 
 ---
 
@@ -201,8 +224,52 @@ This project uses SFU → Best balance of quality, scale, and cost.
        │  users              │
        │  meeting_rooms      │
        │  participants       │
+       │  meeting_recordings │
+       │  meeting_transcripts│
+       │  meeting_summaries  │
        └─────────────────────┘
 ```
+
+---
+
+## 🤖 AI Meeting Summaries Pipeline
+
+When a meeting ends, MeetSpace turns the conversation into a structured, searchable summary — **executive summary, key points, decisions, action items, risks, open questions, and follow-ups** — fully automatically.
+
+```
+ ┌──────────────┐   webm/wav    ┌────────────────────┐   transcript   ┌──────────────────┐
+ │  Frontend    │──────────────►│   Spring Boot      │───────────────►│  Python +        │
+ │  records     │  POST /api/   │   RecordingUpload  │  ProcessBuilder│  faster-whisper  │
+ │  meeting     │  recordings/  │   Controller       │  (transcribe.py)│  (local STT)     │
+ │  audio       │  upload       │                    │◄───────────────│                  │
+ └──────────────┘               │   MeetingAiPipeline│   text          └──────────────────┘
+                                 │   Service (@Async) │
+                                 │                    │   transcript    ┌──────────────────┐
+                                 │                    │───────────────►│  Google Gemini   │
+                                 │                    │◄───────────────│  (JSON summary)  │
+                                 │   stores in MySQL  │   structured    └──────────────────┘
+                                 │   deletes recording│   JSON
+                                 └─────────┬──────────┘
+                                           │  GET /api/meetings/{id}/summary
+                                           ▼
+                                 ┌────────────────────┐
+                                 │  Frontend polls     │
+                                 │  /summary/status    │
+                                 │  then renders the   │
+                                 │  summary            │
+                                 └────────────────────┘
+```
+
+### How it works
+
+1. **Capture** — The browser records the meeting's mixed audio. When the host closes the room, the recording is uploaded to `POST /api/recordings/upload` (`audio` + `meetingId`). *(LiveKit Egress server-side recording is also supported when self-hosting — see below.)*
+2. **Persist** — The backend saves the file under `recording.output.dir` and fires `MeetingAiPipelineService.run()` asynchronously, so the HTTP request returns immediately.
+3. **Transcribe** — `LocalWhisperService` shells out to the Python `transcribe.py` script (via the configurable `whisper.command`), which runs **faster-whisper** locally and returns the transcript. Voice-activity detection filters silence.
+4. **Summarize** — `GeminiSummaryService` sends the transcript to **Google Gemini** and gets back strict JSON with the fields above.
+5. **Store & clean up** — Transcript and summary are stored in MySQL; the raw recording file is deleted to save disk. A silent meeting completes with a valid empty summary instead of failing.
+6. **Retrieve** — The frontend polls `GET /api/meetings/{meetingId}/summary/status` (`PENDING → PROCESSING → COMPLETED / FAILED`) and then fetches the summary JSON from `GET /api/meetings/{meetingId}/summary`.
+
+Each step records a `JobStatus` and the pipeline is **idempotent** — re-uploading the same meeting won't re-run a completed or in-progress job.
 
 ---
 
@@ -505,14 +572,33 @@ This system uses **two completely separate JWT tokens** for different purposes:
 | **Lucide React** | Icon library |
 | **React Hot Toast** | Notification system |
 
+### AI Pipeline
+
+| Technology | Purpose |
+|------------|---------|
+| **Python 3.12** | Transcription runtime |
+| **faster-whisper 1.2** | Local speech-to-text (CTranslate2 Whisper) |
+| **Google Gemini** (`gemini-2.x-flash`) | Transcript → structured JSON summary |
+| **Spring `@Async`** | Non-blocking pipeline orchestration |
+| **ProcessBuilder** | Bridges Java backend → Python script |
+
+### Media & Infrastructure
+
+| Technology | Purpose |
+|------------|---------|
+| **LiveKit Server** | Self-hostable SFU (Docker) or LiveKit Cloud |
+| **LiveKit Egress** | Server-side meeting recording |
+| **Redis** | LiveKit room/state coordination |
+| **Docker Compose** | One-command LiveKit + Egress + Redis stack |
+
 ---
 
 ## 📁 Project Structure
 
 ```
-Video--Conferencing-Platform-/
+video conferencing/
 │
-├── Backend/                          # Spring Boot (Git submodule)
+├── Backend/                          # Spring Boot application
 │   └── src/main/java/com/atharva/backend/
 │       ├── auth/
 │       │   ├── AuthController.java        # POST /signup, /login
@@ -541,6 +627,19 @@ Video--Conferencing-Platform-/
 │       │   ├── LiveKitService.java        # SFU JWT token minting
 │       │   └── dto/
 │       │       └── SfuTokenResponse.java
+│       ├── ai/                              # AI summary pipeline
+│       │   ├── controller/
+│       │   │   ├── MeetingSummaryController.java  # GET /summary, /summary/status
+│       │   │   └── RecordingAdminController.java  # cleanup, disk-usage
+│       │   ├── service/
+│       │   │   ├── MeetingAiPipelineService.java  # @Async transcribe → summarize
+│       │   │   ├── LocalWhisperService(Impl).java # runs Python transcribe.py
+│       │   │   ├── GeminiSummaryService(Impl).java# Gemini JSON summary
+│       │   │   └── RecordingCleanupService.java   # disk cleanup
+│       │   ├── model/                       # MeetingRecording, Transcript, Summary, JobStatus
+│       │   └── repository/
+│       ├── recording/
+│       │   └── RecordingUploadController.java # POST /api/recordings/upload → triggers pipeline
 │       ├── signaling/
 │       │   ├── SignalingController.java    # STOMP message routing
 │       │   ├── WebSocketEventListener.java # Connect/disconnect handling
@@ -598,12 +697,15 @@ Video--Conferencing-Platform-/
 │   │   │   │
 │   │   │   ├── auth/
 │   │   │   │   ├── AuthGuard.tsx          # Protected route wrapper
+│   │   │   │   ├── AuthShell.tsx          # Shared split-screen auth layout
 │   │   │   │   ├── LoginForm.tsx          # Username + password
 │   │   │   │   └── SignupForm.tsx         # Full registration form
 │   │   │   │
+│   │   │   ├── landing/
+│   │   │   │   └── HeroConstellation.tsx  # Animated hero background
+│   │   │   │
 │   │   │   ├── dashboard/
 │   │   │   │   ├── CreateRoomDialog.tsx   # Create + auto-join flow
-│   │   │   │   ├── JoinRoomDialog.tsx     # Meeting ID input
 │   │   │   │   └── RoomCard.tsx           # Room display card
 │   │   │   │
 │   │   │   └── meeting/
@@ -625,6 +727,19 @@ Video--Conferencing-Platform-/
 │   ├── vite.config.ts
 │   ├── tsconfig.json
 │   └── package.json
+│
+├── AI/                                  # Python transcription service
+│   ├── transcribe.py                    # faster-whisper CLI → transcript JSON/text
+│   ├── convert_audio.py                 # webm → wav helper
+│   ├── requirements.txt                 # faster-whisper, requests
+│   └── .venv/                           # local virtualenv (gitignored)
+│
+├── LiveKit/                             # Self-hosted SFU (optional)
+│   ├── docker-compose.yml               # livekit + redis + egress
+│   ├── livekit.yaml                     # SFU config (ports, keys, redis)
+│   ├── egress-config/                   # recording egress config
+│   ├── recordings/                      # egress output (gitignored)
+│   └── README-RECORDING.md              # recording setup notes
 │
 └── README.md
 ```
@@ -648,6 +763,30 @@ Video--Conferencing-Platform-/
 | `POST` | `/api/rooms/{meetingId}/join` | — | `{meetingId, sfuToken, sfuUrl, role, participantCount}` |
 | `POST` | `/api/rooms/{meetingId}/leave` | — | `200 OK` |
 | `POST` | `/api/rooms/{meetingId}/close` | — | `200 OK` (host only) |
+
+### AI Summaries & Recordings
+
+| Method | Endpoint | Body | Response |
+|--------|----------|------|----------|
+| `POST` | `/api/recordings/upload` | `multipart: audio (file), meetingId` | `"Recording uploaded successfully"` → triggers async AI pipeline |
+| `GET` | `/api/meetings/{meetingId}/summary/status` | — | `{status, message}` — `PENDING / PROCESSING / COMPLETED / FAILED` |
+| `GET` | `/api/meetings/{meetingId}/summary` | — | Structured summary JSON (when `COMPLETED`) |
+| `POST` | `/api/admin/recordings/cleanup` | — | `{message, deletedFiles}` (deletes all recordings) |
+| `GET` | `/api/admin/recordings/disk-usage` | — | `{bytes, megabytes}` |
+
+The summary JSON has the shape:
+
+```json
+{
+  "executiveSummary": "…",
+  "keyPoints": ["…"],
+  "decisions": ["…"],
+  "actionItems": ["…"],
+  "risks": ["…"],
+  "openQuestions": ["…"],
+  "followUps": ["…"]
+}
+```
 
 ### WebSocket Signaling
 
@@ -702,9 +841,8 @@ App.tsx
 │                         ├── Navbar
 │                         ├── CreateRoomDialog
 │                         │    └── roomApi.create() → wait → useLiveKit.joinRoom()
-│                         ├── JoinRoomDialog
-│                         │    └── useLiveKit.joinRoom()
 │                         └── Quick Join input
+│                              └── useLiveKit.joinRoom()
 │
 └── /room/:meetingId ──► Room.tsx (AuthGuard)
                           │
@@ -799,23 +937,58 @@ App.tsx
 └─────────────────────────────────┘          └─────────────────────────────┘
 ```
 
+### AI Pipeline Tables
+
+```sql
+┌──────────────────────────┐  ┌──────────────────────────┐  ┌──────────────────────────┐
+│   meeting_recordings     │  │   meeting_transcripts    │  │   meeting_summaries      │
+├──────────────────────────┤  ├──────────────────────────┤  ├──────────────────────────┤
+│ id            BIGINT PK  │  │ id            BIGINT PK  │  │ id            BIGINT PK  │
+│ meeting_id    UNIQUE     │  │ meeting_id    UNIQUE     │  │ meeting_id    UNIQUE     │
+│ recording_path TEXT      │  │ transcript_text TEXT     │  │ summary_json  TEXT       │
+│ created_at    DATETIME   │  │ status        ENUM       │  │ model         VARCHAR    │
+└──────────────────────────┘  │ error_message VARCHAR    │  │ status        ENUM       │
+                              └──────────────────────────┘  │ error_message VARCHAR    │
+   status ENUM (JobStatus):                                  └──────────────────────────┘
+   PENDING · PROCESSING · COMPLETED · FAILED
+```
+
 ---
 
 ## 🚀 Getting Started
 
+MeetSpace runs as four services. For the full experience (including AI summaries) start all four; for a basic video call you only need the Backend, Frontend, and a LiveKit server.
+
 ### Prerequisites
 
-- **Java 21** (OpenJDK or Oracle)
+- **Java 21** (OpenJDK or Oracle) + **Maven**
 - **Node.js 20+** and npm
 - **MySQL 8.x** running locally
-- **LiveKit Cloud account** ([livekit.io](https://livekit.io)) or self-hosted LiveKit server
+- **Python 3.10+** (for the AI transcription service)
+- **Docker + Docker Compose** (for self-hosted LiveKit) — *or* a **LiveKit Cloud account** ([livekit.io](https://livekit.io))
+- **Google Gemini API key** ([aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)) — only needed for AI summaries
 
-### 1. Clone the repository
+### 0. Clone the repository
 
 ```bash
-git clone https://github.com/atharvajagtap112/Video--Conferencing-Platform-.git
-cd Video--Conferencing-Platform-
+git clone <your-repo-url>
+cd "video conferencing"
 ```
+
+### 1. Start LiveKit (the SFU)
+
+You can either self-host with Docker (recommended for local recording) or use LiveKit Cloud.
+
+**Option A — Self-hosted (Docker):**
+
+```bash
+cd LiveKit
+docker compose up -d        # starts livekit (7880), redis (6379), egress (9090)
+```
+
+This uses the dev credentials in `livekit.yaml` (`devkey` / `devsecret_…`). For other devices on your LAN, set `rtc.node_ip` in `livekit.yaml` to this machine's LAN IP. See `LiveKit/README-RECORDING.md` for the recording setup.
+
+**Option B — LiveKit Cloud:** create a project at [livekit.io](https://livekit.io) and grab your API key, secret, and `wss://` URL. *(Note: the Cloud free tier does not support Egress recording, so AI summaries require the self-hosted Egress or a paid plan.)*
 
 ### 2. Setup the Backend
 
@@ -836,11 +1009,21 @@ spring.jpa.hibernate.ddl-auto=update
 app.jwt.secret=your-256-bit-secret-key-minimum-32-characters-long
 app.jwt.expiration-ms=3600000
 
-# LiveKit
-livekit.api.key=YOUR_LIVEKIT_API_KEY
-livekit.api.secret=YOUR_LIVEKIT_API_SECRET
-livekit.url=wss://your-project.livekit.cloud
+# LiveKit  (self-hosted dev defaults shown — swap for Cloud values if using Option B)
+livekit.api.key=devkey
+livekit.api.secret=devsecret_this_is_a_long_secret_key_for_livekit_server_32chars
+livekit.url=ws://localhost:7880
+
+# AI pipeline
+gemini.api.key=YOUR_GEMINI_API_KEY
+gemini.model=gemini-2.0-flash
+recording.output.dir=./recordings
+# Command the backend runs to transcribe. Point it at the AI venv's python + transcribe.py.
+# Windows example (adjust paths):
+whisper.command=AI\\.venv\\Scripts\\python.exe AI\\transcribe.py --input "%INPUT%" --model base
 ```
+
+> `whisper.command` is invoked via `ProcessBuilder` (`cmd /c` on Windows). It must run `transcribe.py` against the uploaded audio file and print the transcript to stdout. Confirm the exact placeholder/argument convention in `LocalWhisperServiceImpl.java`.
 
 Run:
 
@@ -851,7 +1034,28 @@ mvn spring-boot:run
 
 Backend starts at `http://localhost:8080`
 
-### 3. Setup the Frontend
+### 3. Setup the AI service (transcription)
+
+```bash
+cd AI
+python -m venv .venv
+# Windows:
+.venv\Scripts\activate
+# macOS/Linux:
+source .venv/bin/activate
+
+pip install -r requirements.txt   # faster-whisper, requests
+```
+
+You don't run this as a server — the backend invokes `transcribe.py` directly via `whisper.command`. Test it standalone with:
+
+```bash
+python transcribe.py --input path/to/audio.wav --model base
+```
+
+The first run downloads the Whisper model weights. Gemini summarization is called by the backend over HTTP using `gemini.api.key`.
+
+### 4. Setup the Frontend
 
 ```bash
 cd Frontend
@@ -873,9 +1077,9 @@ npm run dev
 
 Frontend starts at `http://localhost:5173`
 
-### 4. Open in browser
+### 5. Open in browser
 
-Navigate to `http://localhost:5173`, sign up, create a room, and start your meeting!
+Navigate to `http://localhost:5173`, sign up, create a room, and start your meeting! When the host ends the meeting, the recording is uploaded and the AI summary becomes available shortly after via the summary endpoints.
 
 ---
 
@@ -890,9 +1094,13 @@ Navigate to `http://localhost:5173`, sign up, create a room, and start your meet
 | `spring.datasource.password` | DB password | `your_password` |
 | `app.jwt.secret` | Secret for APP JWT signing (min 32 chars) | `my-super-secret-key-for-jwt-signing` |
 | `app.jwt.expiration-ms` | APP JWT lifetime in ms | `3600000` (1 hour) |
-| `livekit.api.key` | LiveKit API Key | `APIxxxxxxxx` |
-| `livekit.api.secret` | LiveKit API Secret | `your-livekit-secret` |
-| `livekit.url` | LiveKit server WebSocket URL | `wss://your-project.livekit.cloud` |
+| `livekit.api.key` | LiveKit API Key | `devkey` / `APIxxxxxxxx` |
+| `livekit.api.secret` | LiveKit API Secret | `devsecret_…` |
+| `livekit.url` | LiveKit server WebSocket URL | `ws://localhost:7880` / `wss://your-project.livekit.cloud` |
+| `gemini.api.key` | Google Gemini API key (for summaries) | `AIza…` |
+| `gemini.model` | Gemini model to use | `gemini-2.0-flash` |
+| `recording.output.dir` | Where uploaded recordings are stored | `./recordings` |
+| `whisper.command` | Command to run the Python transcriber | `…python.exe AI/transcribe.py …` |
 
 ### Frontend (`.env`)
 
@@ -918,6 +1126,9 @@ Navigate to `http://localhost:5173`, sign up, create a room, and start your meet
 - [x] **Hand Raise** — Raise/lower hand with real-time broadcast
 - [x] **Participant List** — See everyone's mic/camera status
 - [x] **Role-based Controls** — Host can end meeting for all
+- [x] **AI Meeting Summaries** — Auto transcription (Whisper) + structured summary (Gemini)
+- [x] **Action Items & Decisions** — Extracted automatically from the conversation
+- [x] **Auto Recording Cleanup** — Recordings deleted after processing to save disk
 - [x] **Unread Message Badge** — Chat notification counter
 - [x] **Adaptive Streaming** — LiveKit selects quality per viewer's bandwidth
 - [x] **Auto-expire Rooms** — Rooms expire after 4 hours
@@ -928,18 +1139,6 @@ Navigate to `http://localhost:5173`, sign up, create a room, and start your meet
 - [x] **Responsive Design** — Works on desktop and tablet
 - [x] **Toast Notifications** — Join/leave/error feedback
 - [x] **Copy Meeting ID** — One-click copy to clipboard
-
----
-
-## 📸 Screenshots
-
-> Add screenshots of your running application here:
-> - Landing page
-> - Login/Signup
-> - Dashboard
-> - Video call with 2+ participants
-> - Chat panel open
-> - Participant list
 
 ---
 

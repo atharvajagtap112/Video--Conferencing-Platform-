@@ -1,3 +1,5 @@
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700;12..96,800&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -33,11 +35,28 @@
   body {
     @apply bg-background text-foreground;
     margin: 0;
-    
+  }
+
+  /* Kill the white/yellow background the browser paints on autofilled inputs
+     (e.g. a saved Display Name) so they match our dark fields. */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  input:-webkit-autofill:active {
+    -webkit-text-fill-color: hsl(var(--foreground));
+    caret-color: hsl(var(--foreground));
+    -webkit-box-shadow: 0 0 0 1000px rgba(255, 255, 255, 0.03) inset;
+    box-shadow: 0 0 0 1000px rgba(255, 255, 255, 0.03) inset;
+    transition: background-color 9999s ease-in-out 0s;
   }
 }
 
 @layer utilities {
+  .ms-display {
+    font-family: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+    font-optical-sizing: auto;
+  }
+
   .meeting-gradient {
     background: linear-gradient(135deg, #0f0c29 0%, #1a1a2e 50%, #16213e 100%);
   }

@@ -3,7 +3,6 @@ import { useParams, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Loader2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useAppSelector } from "@/store";
 import { useLiveKit } from "@/hooks/useLiveKit";
 import { VideoStage } from "@/components/meeting/VideoStage";
 
@@ -114,9 +113,11 @@ export default function Room() {
         animate={{ opacity: 1 }}
         className="text-center space-y-4"
       >
-        <Loader2 className="h-10 w-10 text-primary animate-spin mx-auto" />
+        <Loader2 className="h-10 w-10 text-violet-400 animate-spin mx-auto" />
         <div className="space-y-1">
-          <h2 className="text-lg font-semibold">Joining meeting…</h2>
+          <h2 className="ms-display text-lg font-semibold tracking-[-0.01em]">
+            Joining meeting…
+          </h2>
           <p className="text-sm text-muted-foreground font-mono">
             {meetingId}
           </p>
