@@ -1149,3 +1149,7 @@ Navigate to `http://localhost:5173`, sign up, create a room, and start your meet
 If this project helped you learn, give it a ⭐
 
 </div>
+
+---
+
+<p align="center">Built by <a href="https://atharvax.me"><b>Atharva Jagtap</b></a> · Software Developer · <a href="https://atharvax.me">atharvax.me</a></p>
