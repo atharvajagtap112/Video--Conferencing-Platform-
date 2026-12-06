@@ -4,10 +4,12 @@
 services:
   livekit:
     image: livekit/livekit-server:latest
+    # Localhost only: these are LiveKit's public dev keys, so the server must not be reachable from the LAN.
+    # For a real deployment, put new keys in livekit.yaml and API_KEY/API_SECRET below, and open the ports.
     ports:
-      - "7880:7880"
-      - "7881:7881"
-      - "7882:7882/udp"
+      - "127.0.0.1:7880:7880"
+      - "127.0.0.1:7881:7881"
+      - "127.0.0.1:7882:7882/udp"
     volumes:
       - ./LiveKit/livekit.yaml:/livekit.yaml
     command: --config /livekit.yaml
