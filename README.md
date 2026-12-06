@@ -283,7 +283,7 @@ Each new upload rebuilds the transcript and summary from **all** tracks of the m
 1. **Scope** — Only meetings the user took part in are searchable (`meetingId IN (...)` filter on the vector search — this is the access boundary). Optionally one meeting.
 2. **Retrieve** — The question is embedded and the top 6 most similar chunks are fetched from pgvector (cosine, HNSW index). Chunks below a measured similarity of 0.56 are dropped when searching across meetings.
 3. **Names** — `NameMatcher` (Soundex + edit distance) maps misspelled names in the question to the names in the transcript (e.g. *Lila → Leela*).
-4. **Generate** — The LLM gets only the numbered excerpts and must cite them. If nothing relevant is found it replies with a fixed "not found" phrase instead of guessing; answers without valid citations are rejected.
+4. **Generate** — The LLM gets only the numbered excerpts and must cite them. If nothing relevant is found it replies with a fixed "not found" phrase instead of guessing. Any `[n]` the model invents that doesn't match a real source is removed by a regex.
 5. **Respond** — `{answer, provider, sources[]}` where each source has its number, meeting title, date and snippet; the frontend renders the `[n]` markers as clickable chips.
 
 Tested with a battery of questions over several long meetings, including a 3-speaker call where every "who said what" question was answered correctly.
