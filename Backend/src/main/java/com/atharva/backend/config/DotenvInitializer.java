@@ -5,6 +5,7 @@ import org.springframework.context.ApplicationContextInitializer;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -62,8 +63,9 @@ public class DotenvInitializer implements ApplicationContextInitializer<Configur
                 }
             }
             
-            // Add as property source with high priority
-            environment.getPropertySources().addFirst(
+            // Real environment variables win over .env (standard dotenv behaviour; Docker relies on it)
+            environment.getPropertySources().addAfter(
+                StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
                 new MapPropertySource("dotenv", envVars)
             );
             

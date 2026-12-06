@@ -14,16 +14,19 @@ public class LiveKitService {
 
     private final String apiKey;
     private final String apiSecret;
-    private final String livekitUrl;
+    private final String livekitUrl;   // what browsers connect to
+    private final String serverUrl;    // what this backend calls; differs inside Docker (livekit:7880 vs localhost:7880)
 
     public LiveKitService(
             @Value("${livekit.api.key}") String apiKey,
             @Value("${livekit.api.secret}") String apiSecret,
-            @Value("${livekit.url}") String livekitUrl
+            @Value("${livekit.url}") String livekitUrl,
+            @Value("${livekit.server-url:}") String serverUrl
     ) {
         this.apiKey = apiKey;
         this.apiSecret = apiSecret;
         this.livekitUrl = livekitUrl;
+        this.serverUrl = serverUrl.isBlank() ? livekitUrl : serverUrl;
     }
 
     /**
@@ -77,7 +80,7 @@ public class LiveKitService {
     /** Ends the call for everyone. Best-effort: the room is already closed in our database either way. */
     public void endRoom(String roomName) {
         try {
-            String httpUrl = livekitUrl.replaceFirst("^ws", "http"); // ws://host:7880 → http://host:7880 (wss → https)
+            String httpUrl = serverUrl.replaceFirst("^ws", "http"); // ws://host:7880 → http://host:7880 (wss → https)
             var response = RoomServiceClient.createClient(httpUrl, apiKey, apiSecret).deleteRoom(roomName).execute();
             if (!response.isSuccessful() && response.code() != 404) { // 404: nobody was connected
                 log.warn("LiveKit could not end room {}: HTTP {}", roomName, response.code());

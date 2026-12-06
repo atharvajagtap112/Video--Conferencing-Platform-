@@ -42,7 +42,9 @@ public class LocalWhisperServiceImpl implements LocalWhisperService {
             log.info("Running whisper command: {}", cmd);
 
             // cmd /c drops the first and last quote of a line with several quoted paths: wrap it so those are the extra pair.
-            Process p = new ProcessBuilder("cmd", "/c", "\"" + cmd + "\"")
+            // Linux (Docker) runs it through sh instead.
+            boolean windows = System.getProperty("os.name").toLowerCase().contains("win");
+            Process p = (windows ? new ProcessBuilder("cmd", "/c", "\"" + cmd + "\"") : new ProcessBuilder("sh", "-c", cmd))
                     .redirectErrorStream(true)
                     .start();
 

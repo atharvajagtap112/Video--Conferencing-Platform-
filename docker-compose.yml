@@ -1,0 +1,51 @@
+# Runs the whole app: docker compose up -d --build   →  open http://localhost:5173
+# Secrets (SUPABASE_DB_URL, GROQ_API_KEY) come from Backend/.env, mounted into the backend container.
+# Ollama runs on the host (it needs the GPU and the models on disk); the backend reaches it via host.docker.internal.
+services:
+  livekit:
+    image: livekit/livekit-server:latest
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+    volumes:
+      - ./LiveKit/livekit.yaml:/livekit.yaml
+    command: --config /livekit.yaml
+    depends_on: [livekit-redis]
+    restart: unless-stopped
+
+  livekit-redis: # livekit.yaml points at this name
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: Backend/Dockerfile
+    ports:
+      - "8080:8080"
+    environment: # these override the same keys in Backend/.env
+      API_KEY: devkey
+      API_SECRET: devsecret_this_is_a_long_secret_key_for_livekit_server_32chars
+      API_URL: ws://localhost:7880          # what the browser connects to
+      LIVEKIT_SERVER_URL: http://livekit:7880 # what the backend calls
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      WHISPER_COMMAND: python3 /app/AI/transcribe.py --input "%s" --model base --device cpu --compute_type int8
+      RECORDING_DIR: /tmp/recordings
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./Backend/.env:/app/.env:ro # secrets, read by DotenvInitializer (not baked into the image)
+      - whisper-models:/root/.cache/huggingface # Whisper weights download once, not on every start
+    depends_on: [livekit]
+    restart: unless-stopped
+
+  frontend:
+    build: ./Frontend
+    ports:
+      - "5173:80"
+    depends_on: [backend]
+    restart: unless-stopped
+
+volumes:
+  whisper-models:

@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+**/target
+**/.venv
+**/.env
+**/recordings
+**/.git
+**/.idea
+LiveKit
+docs

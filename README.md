@@ -985,6 +985,20 @@ App.tsx
 
 MeetSpace runs as four services. For the full experience (including AI summaries and the chatbot) start all four; for a basic video call you only need the Backend, Frontend, and a LiveKit server.
 
+### ⚡ Quick start: one command (Docker)
+
+Needs Docker Desktop, Ollama running on your machine (`ollama pull qwen3:4b-instruct` and `ollama pull nomic-embed-text`), and `Backend/.env` filled in (see step 2 below).
+
+```bash
+docker compose up -d --build
+```
+
+Open **http://localhost:5173**. This starts LiveKit, Redis, the backend (with Whisper inside) and the frontend. Stop everything with `docker compose down`.
+
+> Docker can't reach IPv6, so use Supabase's **Session pooler** connection string (`...pooler.supabase.com`) for `SUPABASE_DB_URL`, not the direct `db.<ref>.supabase.co` host.
+
+The steps below run each service by hand instead.
+
 ### Prerequisites
 
 - **Java 17+** + **Maven**
