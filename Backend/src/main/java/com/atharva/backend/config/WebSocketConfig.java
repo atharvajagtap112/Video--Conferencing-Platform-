@@ -93,7 +93,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
                 if (accessor == null || accessor.getCommand() == null) return message;
 
                 switch (accessor.getCommand()) {
-                    case CONNECT -> {
+                    case CONNECT, STOMP -> { // STOMP is the protocol's alias for CONNECT; both must check the JWT
                         // Identity comes from the JWT, never from a header the client could set to anyone's name.
                         String auth = accessor.getFirstNativeHeader("Authorization");
                         String token = auth != null && auth.startsWith("Bearer ") ? auth.substring(7) : null;
@@ -120,7 +120,10 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
                         String dest = accessor.getDestination();
                         if (dest == null || !dest.startsWith("/app/")) throw new MessagingException("Forbidden destination");
                     }
-                    default -> { }
+                    case UNSUBSCRIBE, DISCONNECT, ACK, NACK -> { }
+                    // Deny by default: MESSAGE/RECEIPT/ERROR are server-to-client frames; a client-sent MESSAGE
+                    // would otherwise be fanned out by the simple broker to a topic's subscribers.
+                    default -> throw new MessagingException("Unsupported frame: " + accessor.getCommand());
                 }
                 return message;
             }
