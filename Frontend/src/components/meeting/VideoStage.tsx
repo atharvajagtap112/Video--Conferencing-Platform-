@@ -84,22 +84,21 @@ export function VideoStage() {
 
   const handleDisconnected = useCallback(
     (reason?: DisconnectReason) => {
+      // Dropped by the server (host ended the meeting, network loss): still upload what we recorded,
+      // otherwise everything this person said is missing from the summary.
+      void meetingRecorder.stopRecording();
       onDisconnected(reason);
     },
     [onDisconnected]
   );
 
   const handleLeave = useCallback(async () => {
-    if (meetingRecorder.isActive()) {
-      await meetingRecorder.stopRecording();
-    }
+    await meetingRecorder.stopRecording(); // never throws; leaving must always work
     await leaveRoom();
   }, [leaveRoom]);
 
   const handleClose = useCallback(async () => {
-    if (meetingRecorder.isActive()) {
-      await meetingRecorder.stopRecording();
-    }
+    await meetingRecorder.stopRecording();
     await closeRoom();
   }, [closeRoom]);
 

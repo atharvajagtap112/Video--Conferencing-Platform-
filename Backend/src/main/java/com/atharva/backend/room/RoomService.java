@@ -14,15 +14,15 @@ import com.atharva.backend.room.entity.MeetingRoom;
 import com.atharva.backend.room.entity.Participant;
 import com.atharva.backend.room.entity.ParticipantRole;
 import com.atharva.backend.room.entity.RoomStatus;
-import com.atharva.backend.sfu.LiveKitRecordingService;
 import com.atharva.backend.sfu.LiveKitService;
 import com.atharva.backend.sfu.dto.SfuTokenResponse;
 import jakarta.transaction.Transactional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.CannotAcquireLockException;
-import org.springframework.retry.annotation.Backoff;
-import org.springframework.retry.annotation.Retryable;
+import org.springframework.resilience.annotation.Retryable;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -40,24 +40,14 @@ public class RoomService {
     private final ParticipantRepository participantRepository;
     private final LiveKitService liveKitService;
     private final MeetingAiPipelineService meetingAiPipelineService;
-    private final LiveKitRecordingService liveKitRecordingService;
     private final MeetingSummaryRepository meetingSummaryRepository;
     
-    public RoomService(MeetingRoomRepository roomRepository, ParticipantRepository participantRepository, LiveKitService liveKitService, MeetingAiPipelineService meetingAiPipelineService, LiveKitRecordingService liveKitRecordingService, MeetingSummaryRepository meetingSummaryRepository) {
+    public RoomService(MeetingRoomRepository roomRepository, ParticipantRepository participantRepository, LiveKitService liveKitService, MeetingAiPipelineService meetingAiPipelineService, MeetingSummaryRepository meetingSummaryRepository) {
         this.roomRepository = roomRepository;
         this.participantRepository = participantRepository;
         this.liveKitService = liveKitService;
         this.meetingAiPipelineService = meetingAiPipelineService;
-        this.liveKitRecordingService = liveKitRecordingService;
         this.meetingSummaryRepository = meetingSummaryRepository;
-    }
-
-    /**
-     * Recording is handled by browser-side MediaRecorder.
-     * Server-side LiveKit egress is disabled due to configuration complexity.
-     */
-    private void startRecordingAsync(String meetingId) {
-        log.info("Recording for meeting {} will be handled by browser upload", meetingId);
     }
 
     /**
@@ -122,9 +112,10 @@ public class RoomService {
      */
     @Transactional
     @Retryable(
-            value = CannotAcquireLockException.class,
-            maxAttempts = 3,
-            backoff = @Backoff(delay = 200, multiplier = 2)
+            includes = CannotAcquireLockException.class,
+            maxRetries = 2,
+            delay = 200,
+            multiplier = 2
     )
     public JoinRoomResponse joinRoom(User user, String meetingId) {
         MeetingRoom room = roomRepository.findByMeetingIdForUpdate(meetingId)
@@ -143,8 +134,10 @@ public class RoomService {
             throw new IllegalStateException("This meeting has expired.");
         }
 
-        // --- Participant cap ---
-        if (room.getCurrentParticipantCount() >= room.getMaxParticipants()) {
+        // --- Participant cap (a page refresh or reconnect of someone already in the call doesn't count again) ---
+        Participant existing = participantRepository.findByMeetingRoomAndUser(room, user).orElse(null);
+        boolean alreadyIn = existing != null && existing.getLeftAt() == null;
+        if (!alreadyIn && room.getCurrentParticipantCount() >= room.getMaxParticipants()) {
             throw new IllegalStateException(
                     "Meeting is full (" + room.getMaxParticipants() + " participants max)."
             );
@@ -157,30 +150,22 @@ public class RoomService {
 
        // Idempotent: only transition to RUNNING when host first joins
        if (role == ParticipantRole.HOST && room.getStatus() == RoomStatus.ACTIVE) {
-           room.setStatus(RoomStatus.RUNNING);
-           // Start recording asynchronously after a delay (give LiveKit time to create the room)
-           startRecordingAsync(meetingId);
-           log.info("Room {} transitioned to RUNNING status, recording will start shortly", meetingId);
+           room.setStatus(RoomStatus.RUNNING); // each browser records its own mic and uploads it on leave
+           log.info("Room {} is now RUNNING", meetingId);
        }
 
 
         // --- Record participation ---
-
-
-      Participant participant=    participantRepository.findByMeetingRoomAndUser(room,user).orElseGet(()-> {
-                  Participant newParticipant = Participant.builder()
-                          .meetingRoom(room)
-                          .user(user)
-                          .role(role)
-                          .build();
-               return    participantRepository.save(newParticipant);
-              }
-         );
-
-
-
-        room.setCurrentParticipantCount(room.getCurrentParticipantCount() + 1);
-        roomRepository.save(room);
+        boolean created = existing == null;
+        Participant participant = created
+                ? participantRepository.save(Participant.builder().meetingRoom(room).user(user).role(role).build())
+                : existing;
+        if (!alreadyIn) {
+            participant.setLeftAt(null); // rejoining after leaving
+            participantRepository.save(participant);
+            room.setCurrentParticipantCount(room.getCurrentParticipantCount() + 1);
+            roomRepository.save(room);
+        }
 
         // --- Get SFU token ---
         SfuTokenResponse sfuToken;
@@ -191,16 +176,17 @@ public class RoomService {
                     role == ParticipantRole.HOST
             );
         } catch (Exception e) {
-            // Rollback the participant count on SFU failure
-            room.setCurrentParticipantCount(room.getCurrentParticipantCount() - 1);
-            roomRepository.save(room);
-            participantRepository.delete(participant);
+            // Undo what this join did
+            if (!alreadyIn) {
+                room.setCurrentParticipantCount(Math.max(0, room.getCurrentParticipantCount() - 1));
+                roomRepository.save(room);
+            }
+            if (created) participantRepository.delete(participant);
 
             log.error("Failed to generate SFU token for user {} in room {}",
                     user.getUsername(), meetingId, e);
-            throw new RuntimeException(
-                    "Could not connect to media server. Please try again.", e
-            );
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Could not connect to media server. Please try again.", e);
         }
 
         log.info("User {} joined room {} as {}", user.getUsername(), meetingId, role);
@@ -223,7 +209,7 @@ public class RoomService {
         if (room == null) return;
 
         participantRepository
-                .findByMeetingRoomAndUser(room, user)
+                .findByMeetingRoomAndUserAndLeftAtIsNull(room, user) // leaving twice must not count twice
                 .ifPresent(p -> {
                     p.setLeftAt(LocalDateTime.now());
                     participantRepository.save(p);
@@ -253,8 +239,8 @@ public class RoomService {
         room.setClosedAt(LocalDateTime.now());
         roomRepository.save(room);
 
-        // Browser-side recording: AI pipeline is triggered by upload, not by room close
-        log.info("Room closed, AI pipeline will be triggered by recording upload");
+        // Disconnect everyone from the call; each browser then uploads its recording (VideoStage handles the disconnect).
+        liveKitService.endRoom(meetingId);
 
         // Mark all active participants as left
         participantRepository.markAllAsLeft(room.getId(), LocalDateTime.now());

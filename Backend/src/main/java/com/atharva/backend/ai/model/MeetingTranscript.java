@@ -9,7 +9,7 @@ import java.time.Instant;
 public class MeetingTranscript {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY) private Long id;
     @Column(name="meeting_id", nullable=false, length=64) private String meetingId;
-    @Lob @Column(name="transcript_text", columnDefinition="LONGTEXT") private String transcriptText;
+    @Column(name="transcript_text", columnDefinition="TEXT") private String transcriptText;
     @Enumerated(EnumType.STRING) @Column(nullable=false, length=32) private JobStatus status = JobStatus.PENDING;
     @Column(name="error_message", length=1000) private String errorMessage;
     @Column(name="created_at", nullable=false, updatable=false) private Instant createdAt = Instant.now();

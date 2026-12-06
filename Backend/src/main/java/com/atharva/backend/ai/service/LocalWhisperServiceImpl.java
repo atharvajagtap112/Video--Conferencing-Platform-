@@ -7,7 +7,10 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.core.type.TypeReference;
 
 /**
  * Runs the local faster-whisper Python script to transcribe audio.
@@ -24,14 +27,22 @@ public class LocalWhisperServiceImpl implements LocalWhisperService {
     /** Maximum time to wait for whisper to finish (minutes) */
     private static final int TIMEOUT_MINUTES = 30;
 
+    private final JsonMapper json;
+
+    public LocalWhisperServiceImpl(JsonMapper json) {
+        this.json = json;
+    }
+
     @Override
-    public String transcribe(String audioFilePath) {
+    public List<Segment> transcribe(String audioFilePath) {
+        Path segmentsFile = Path.of(audioFilePath + ".json");
         try {
-            // Replace %s placeholder with the actual audio file path
-            String cmd = String.format(whisperCommand, audioFilePath);
+            // Replace %s placeholder with the actual audio file path; the script writes timed segments to the JSON file
+            String cmd = String.format(whisperCommand, audioFilePath) + " --output_json \"" + segmentsFile + "\"";
             log.info("Running whisper command: {}", cmd);
 
-            Process p = new ProcessBuilder("cmd", "/c", cmd)
+            // cmd /c drops the first and last quote of a line with several quoted paths: wrap it so those are the extra pair.
+            Process p = new ProcessBuilder("cmd", "/c", "\"" + cmd + "\"")
                     .redirectErrorStream(true)
                     .start();
 
@@ -50,18 +61,10 @@ public class LocalWhisperServiceImpl implements LocalWhisperService {
                 throw new RuntimeException("Whisper process failed (exit=" + exitCode + "): " + output);
             }
 
-            // Check if the script wrote a .txt file alongside the audio
-            Path txtFile = Path.of(audioFilePath + ".txt");
-            if (Files.exists(txtFile)) {
-                String transcript = Files.readString(txtFile).trim();
-                log.info("Read transcript from file: {} — {} chars", txtFile, transcript.length());
-                return transcript;
-            }
-
-            // Otherwise, use stdout (which is what our transcribe.py prints)
-            String transcript = output.trim();
-            log.info("Got transcript from stdout — {} chars", transcript.length());
-            return transcript;
+            var out = json.readTree(Files.readString(segmentsFile, StandardCharsets.UTF_8));
+            List<Segment> segments = json.convertValue(out.get("segments"), new TypeReference<List<Segment>>() {});
+            log.info("Whisper returned {} segments", segments.size());
+            return segments;
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -69,6 +72,8 @@ public class LocalWhisperServiceImpl implements LocalWhisperService {
         } catch (Exception e) {
             log.error("Local whisper transcription error for {}", audioFilePath, e);
             throw new RuntimeException("Local whisper transcription error: " + e.getMessage(), e);
+        } finally {
+            try { Files.deleteIfExists(segmentsFile); } catch (Exception ignored) { }
         }
     }
 }

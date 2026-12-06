@@ -2,14 +2,15 @@
 
 # 🎥 MeetSpace — Video Conferencing Platform
 
-**A production-grade Google Meet / Zoom alternative with AI meeting summaries, built from scratch**
+**A Google Meet / Zoom alternative with AI meeting summaries and a chatbot that answers questions about past meetings, with citations**
 
-Spring Boot · React · LiveKit · WebRTC · MySQL · WebSockets · Whisper · Gemini
+Spring Boot · Spring AI · React · LiveKit · WebRTC · PostgreSQL + pgvector · WebSockets · Whisper · Ollama
 
-[![Java](https://img.shields.io/badge/Java-21-orange?style=for-the-badge&logo=openjdk)](https://openjdk.org/)
-[![Spring Boot](https://img.shields.io/badge/Spring_Boot-3.2-6DB33F?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
+[![Java](https://img.shields.io/badge/Java-17-orange?style=for-the-badge&logo=openjdk)](https://openjdk.org/)
+[![Spring Boot](https://img.shields.io/badge/Spring_Boot-4.2-6DB33F?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=for-the-badge&logo=typescript)](https://www.typescriptlang.org/)
+[![Spring AI](https://img.shields.io/badge/Spring_AI-2.1-6DB33F?style=for-the-badge&logo=spring)](https://spring.io/projects/spring-ai)
 [![LiveKit](https://img.shields.io/badge/LiveKit-SFU-FF6B6B?style=for-the-badge)](https://livekit.io/)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python)](https://www.python.org/)
 [![TailwindCSS](https://img.shields.io/badge/Tailwind-3.4-38B2AC?style=for-the-badge&logo=tailwindcss)](https://tailwindcss.com/)
@@ -25,6 +26,7 @@ Spring Boot · React · LiveKit · WebRTC · MySQL · WebSockets · Whisper · G
 - [Why SFU? Architecture Deep Dive](#-why-sfu-architecture-deep-dive)
 - [System Architecture](#-system-architecture)
 - [AI Meeting Summaries Pipeline](#-ai-meeting-summaries-pipeline)
+- [Ask Your Meetings (RAG Chatbot)](#-ask-your-meetings-rag-chatbot)
 - [Data Flow — Step by Step](#-data-flow--step-by-step)
 - [Dual Token Authentication](#-dual-token-authentication)
 - [Dual WebSocket Connections](#-dual-websocket-connections)
@@ -41,16 +43,16 @@ Spring Boot · React · LiveKit · WebRTC · MySQL · WebSockets · Whisper · G
 
 ## 🌟 Overview
 
-MeetSpace is a **full-stack video conferencing platform** that replicates the core functionality of Google Meet and Zoom — and goes one step further with **automatic AI meeting summaries**. It supports real-time video/audio streaming, screen sharing, in-call chat, hand raising, participant management, role-based controls, and post-meeting transcription + summarization — all built with a clear separation between business logic and media routing.
+MeetSpace is a **full-stack video conferencing platform** that replicates the core functionality of Google Meet and Zoom — and goes further with **automatic AI meeting summaries** and an **"Ask your meetings" chatbot** that answers questions about past meetings with numbered citations. It supports real-time video/audio streaming, screen sharing, in-call chat, hand raising, participant management, role-based controls, and post-meeting transcription + summarization — all built with a clear separation between business logic and media routing.
 
 The project is composed of **four cooperating services**:
 
 | Service | Role | Stack |
 |---------|------|-------|
 | **Frontend** | UI, in-call experience, records meeting audio | React 19 + Vite + TypeScript |
-| **Backend** | Auth, rooms, signaling, AI pipeline orchestration | Spring Boot 3.2 + MySQL |
-| **LiveKit** | SFU media routing + Egress recording (self-hosted via Docker, or LiveKit Cloud) | LiveKit Server (Go) |
-| **AI** | Speech-to-text transcription | Python + faster-whisper, summarized by Google Gemini |
+| **Backend** | Auth, rooms, signaling, AI pipeline, RAG chatbot | Spring Boot 4.2 + Spring AI 2.1 + Supabase Postgres (pgvector) |
+| **LiveKit** | SFU media routing (self-hosted via Docker, or LiveKit Cloud) | LiveKit Server (Go) |
+| **AI** | Speech-to-text (local) + LLM | Python + faster-whisper; Ollama (`qwen3:4b-instruct`, `nomic-embed-text`) with Groq as fallback |
 
 The key architectural decision is the use of a **Selective Forwarding Unit (SFU)** via LiveKit, which means the Spring Boot server **never touches video/audio data** in real time. It only handles authentication, room management, signaling, and — after a meeting ends — running the transcription + summarization pipeline on the uploaded recording.
 
@@ -219,7 +221,7 @@ This project uses SFU → Best balance of quality, scale, and cost.
                   │
                   ▼
        ┌─────────────────────┐
-       │     MySQL 8.x       │
+       │ Supabase Postgres   │
        │                     │
        │  users              │
        │  meeting_rooms      │
@@ -227,6 +229,7 @@ This project uses SFU → Best balance of quality, scale, and cost.
        │  meeting_recordings │
        │  meeting_transcripts│
        │  meeting_summaries  │
+       │  rag.meeting_chunks │
        └─────────────────────┘
 ```
 
@@ -234,42 +237,56 @@ This project uses SFU → Best balance of quality, scale, and cost.
 
 ## 🤖 AI Meeting Summaries Pipeline
 
-When a meeting ends, MeetSpace turns the conversation into a structured, searchable summary — **executive summary, key points, decisions, action items, risks, open questions, and follow-ups** — fully automatically.
+When a meeting ends, MeetSpace turns the conversation into a structured summary — **executive summary, key points, decisions, action items (with owners), risks, open questions, and follow-ups** — and indexes it so the chatbot can answer questions about it.
 
 ```
- ┌──────────────┐   webm/wav    ┌────────────────────┐   transcript   ┌──────────────────┐
- │  Frontend    │──────────────►│   Spring Boot      │───────────────►│  Python +        │
- │  records     │  POST /api/   │   RecordingUpload  │  ProcessBuilder│  faster-whisper  │
- │  meeting     │  recordings/  │   Controller       │  (transcribe.py)│  (local STT)     │
- │  audio       │  upload       │                    │◄───────────────│                  │
- └──────────────┘               │   MeetingAiPipeline│   text          └──────────────────┘
-                                 │   Service (@Async) │
-                                 │                    │   transcript    ┌──────────────────┐
-                                 │                    │───────────────►│  Google Gemini   │
-                                 │                    │◄───────────────│  (JSON summary)  │
-                                 │   stores in MySQL  │   structured    └──────────────────┘
-                                 │   deletes recording│   JSON
-                                 └─────────┬──────────┘
+ ┌──────────────┐  own mic only  ┌──────────────────────┐   audio    ┌──────────────────┐
+ │ Each browser │───────────────►│ RecordingUpload      │──────────►│ Python +         │
+ │ records its  │ POST /api/     │ Controller           │ Process-  │ faster-whisper   │
+ │ own mic      │ recordings/    │                      │ Builder   │ (local STT)      │
+ └──────────────┘ upload         │ MeetingAiPipeline    │◄──────────│ timed segments   │
+   + startedMsAgo                │ Service (@Async)     │           └──────────────────┘
+                                 │  1. merge all tracks │
+                                 │     by time into     │  chunks    ┌──────────────────┐
+                                 │     "Name: text"     │──────────►│ pgvector         │
+                                 │  2. index for RAG    │ embeddings│ (rag schema)     │
+                                 │  3. summarize        │           └──────────────────┘
+                                 │                      │  prompt    ┌──────────────────┐
+                                 │                      │──────────►│ Ollama (local)   │
+                                 │                      │◄──────────│ → Groq fallback  │
+                                 └─────────┬────────────┘  JSON      └──────────────────┘
                                            │  GET /api/meetings/{id}/summary
                                            ▼
-                                 ┌────────────────────┐
-                                 │  Frontend polls     │
-                                 │  /summary/status    │
-                                 │  then renders the   │
-                                 │  summary            │
-                                 └────────────────────┘
+                                 Frontend polls /summary/status, then renders the summary
 ```
 
 ### How it works
 
-1. **Capture** — The browser records the meeting's mixed audio. When the host closes the room, the recording is uploaded to `POST /api/recordings/upload` (`audio` + `meetingId`). *(LiveKit Egress server-side recording is also supported when self-hosting — see below.)*
-2. **Persist** — The backend saves the file under `recording.output.dir` and fires `MeetingAiPipelineService.run()` asynchronously, so the HTTP request returns immediately.
-3. **Transcribe** — `LocalWhisperService` shells out to the Python `transcribe.py` script (via the configurable `whisper.command`), which runs **faster-whisper** locally and returns the transcript. Voice-activity detection filters silence.
-4. **Summarize** — `GeminiSummaryService` sends the transcript to **Google Gemini** and gets back strict JSON with the fields above.
-5. **Store & clean up** — Transcript and summary are stored in MySQL; the raw recording file is deleted to save disk. A silent meeting completes with a valid empty summary instead of failing.
-6. **Retrieve** — The frontend polls `GET /api/meetings/{meetingId}/summary/status` (`PENDING → PROCESSING → COMPLETED / FAILED`) and then fetches the summary JSON from `GET /api/meetings/{meetingId}/summary`.
+1. **Capture per speaker** — Every participant's browser records **only its own microphone**. When they leave, it uploads the audio to `POST /api/recordings/upload` with `startedMsAgo` (how long ago recording started — a duration, so it is immune to clock differences between machines). Uploads retry 3 times with backoff.
+2. **Transcribe** — `LocalWhisperService` runs `transcribe.py` (**faster-whisper**, local) and reads back timed segments.
+3. **Merge speakers** — `MeetingAiPipelineService.buildTranscript` places every segment from every participant on one timeline and writes lines like `Rohit: we need the Okta tenant by Friday`. Whisper can't tell voices apart, but one track per person can — so the AI knows **who said what**.
+4. **Index** — `MeetingRagService.index` splits the transcript into 120-token chunks, embeds them with `nomic-embed-text`, and stores them in **pgvector** (old chunks for that meeting are replaced).
+5. **Summarize** — `MeetingSummarizer` sends short transcripts in one pass; long ones are first condensed section by section (1,500-token sections → notes) so everything fits the local model's 4k context. Invalid JSON is retried once.
+6. **Fallback** — `LlmClient` calls local **Ollama** first; if it is down or too slow (120 s timeout) it falls back to **Groq** (`openai/gpt-oss-120b`). The summary records which provider produced it.
+7. **Retrieve** — The frontend polls `GET /api/meetings/{meetingId}/summary/status` (`PENDING → PROCESSING → COMPLETED / FAILED`) and fetches the JSON. Only participants of that meeting can read it.
 
-Each step records a `JobStatus` and the pipeline is **idempotent** — re-uploading the same meeting won't re-run a completed or in-progress job.
+Each new upload rebuilds the transcript and summary from **all** tracks of the meeting, so late uploads are never lost. A silent meeting completes with a valid empty summary.
+
+---
+
+## 💬 Ask Your Meetings (RAG Chatbot)
+
+`POST /api/ai/ask` answers natural-language questions about your past meetings — e.g. *"Which risk did Leela raise on the Acme call?"* — and every claim comes with a **numbered citation** like `[1]` that links to the exact transcript excerpt it came from.
+
+**How a question is answered (RAG = Retrieval-Augmented Generation):**
+
+1. **Scope** — Only meetings the user took part in are searchable (`meetingId IN (...)` filter on the vector search — this is the access boundary). Optionally one meeting.
+2. **Retrieve** — The question is embedded and the top 6 most similar chunks are fetched from pgvector (cosine, HNSW index). Chunks below a measured similarity of 0.56 are dropped when searching across meetings.
+3. **Names** — `NameMatcher` (Soundex + edit distance) maps misspelled names in the question to the names in the transcript (e.g. *Lila → Leela*).
+4. **Generate** — The LLM gets only the numbered excerpts and must cite them. If nothing relevant is found it replies with a fixed "not found" phrase instead of guessing; answers without valid citations are rejected.
+5. **Respond** — `{answer, provider, sources[]}` where each source has its number, meeting title, date and snippet; the frontend renders the `[n]` markers as clickable chips.
+
+Tested with a battery of questions over several long meetings, including a 3-speaker call where every "who said what" question was answered correctly.
 
 ---
 
@@ -292,7 +309,7 @@ Each step records a `JobStatus` and the pipeline is **idempotent** — re-upload
 ### Step 1: Authentication
 
 ```
-  React                          Spring Boot                    MySQL
+  React                          Spring Boot                    Postgres
     │                                │                            │
     │  POST /api/auth/signup         │                            │
     │  {username, email,             │                            │
@@ -317,7 +334,7 @@ Each step records a `JobStatus` and the pipeline is **idempotent** — re-upload
 ### Step 2: Create Room
 
 ```
-  React                          Spring Boot                    MySQL
+  React                          Spring Boot                    Postgres
     │                                │                            │
     │  POST /api/rooms/create        │                            │
     │  Header: Bearer <APP_JWT>      │                            │
@@ -339,7 +356,7 @@ Each step records a `JobStatus` and the pipeline is **idempotent** — re-upload
 ### Step 3: Join Room (The Critical Step)
 
 ```
-  React                     Spring Boot                LiveKit            MySQL
+  React                     Spring Boot                LiveKit            Postgres
     │                           │                         │                 │
     │  POST /rooms/{id}/join    │                         │                 │
     │  Bearer <APP_JWT>         │                         │                 │
@@ -433,7 +450,7 @@ Each step records a `JobStatus` and the pipeline is **idempotent** — re-upload
 ### Step 6: Disconnect
 
 ```
-  React                          Spring Boot                    MySQL
+  React                          Spring Boot                    Postgres
     │                                │                            │
     │  Close WebSocket               │                            │
     │──────────────────────────────►│                            │
@@ -540,13 +557,16 @@ This system uses **two completely separate JWT tokens** for different purposes:
 
 | Technology | Purpose |
 |------------|---------|
-| **Java 21** | Language runtime |
-| **Spring Boot 3.2** | Application framework |
+| **Java 17** | Language runtime |
+| **Spring Boot 4.2** | Application framework |
+| **Spring AI 2.1** | Chat models (Ollama + OpenAI-compatible Groq), embeddings, PgVectorStore, text splitting |
 | **Spring Security** | JWT authentication, filter chain |
 | **Spring Data JPA** | ORM, repository pattern |
 | **Spring WebSocket** | STOMP messaging for signaling |
 | **Hibernate 6** | JPA implementation |
-| **MySQL 8** | Persistent storage |
+| **Supabase Postgres** | Persistent storage (schema `meetspace`) |
+| **pgvector** | Vector search for RAG (schema `rag`, HNSW, cosine) |
+| **Flyway** | Schema migrations |
 | **LiveKit Java SDK** | SFU token generation |
 | **jjwt 0.12** | JWT creation and validation |
 | **Lombok** | Boilerplate reduction |
@@ -578,7 +598,9 @@ This system uses **two completely separate JWT tokens** for different purposes:
 |------------|---------|
 | **Python 3.12** | Transcription runtime |
 | **faster-whisper 1.2** | Local speech-to-text (CTranslate2 Whisper) |
-| **Google Gemini** (`gemini-2.x-flash`) | Transcript → structured JSON summary |
+| **Ollama** (`qwen3:4b-instruct`) | Local LLM for summaries and answers |
+| **Ollama** (`nomic-embed-text`) | Local embeddings (768 dims) |
+| **Groq** (`openai/gpt-oss-120b`) | Cloud fallback when the local model is down or slow |
 | **Spring `@Async`** | Non-blocking pipeline orchestration |
 | **ProcessBuilder** | Bridges Java backend → Python script |
 
@@ -587,9 +609,8 @@ This system uses **two completely separate JWT tokens** for different purposes:
 | Technology | Purpose |
 |------------|---------|
 | **LiveKit Server** | Self-hostable SFU (Docker) or LiveKit Cloud |
-| **LiveKit Egress** | Server-side meeting recording |
 | **Redis** | LiveKit room/state coordination |
-| **Docker Compose** | One-command LiveKit + Egress + Redis stack |
+| **Docker Compose** | One-command LiveKit + Redis stack |
 
 ---
 
@@ -629,12 +650,15 @@ video conferencing/
 │       │       └── SfuTokenResponse.java
 │       ├── ai/                              # AI summary pipeline
 │       │   ├── controller/
-│       │   │   ├── MeetingSummaryController.java  # GET /summary, /summary/status
-│       │   │   └── RecordingAdminController.java  # cleanup, disk-usage
+│       │   │   ├── MeetingSummaryController.java  # GET /summary, /summary/status (participants only)
+│       │   │   └── AskMeetingsController.java     # POST /api/ai/ask (RAG chatbot)
 │       │   ├── service/
-│       │   │   ├── MeetingAiPipelineService.java  # @Async transcribe → summarize
-│       │   │   ├── LocalWhisperService(Impl).java # runs Python transcribe.py
-│       │   │   ├── GeminiSummaryService(Impl).java# Gemini JSON summary
+│       │   │   ├── MeetingAiPipelineService.java  # @Async transcribe → merge speakers → index → summarize
+│       │   │   ├── LocalWhisperService(Impl).java # runs Python transcribe.py, returns timed segments
+│       │   │   ├── LlmClient.java                 # Ollama first, Groq fallback
+│       │   │   ├── MeetingSummarizer.java         # one-pass or section-by-section JSON summary
+│       │   │   ├── MeetingRagService.java         # chunk + embed + pgvector search + cited answers
+│       │   │   ├── NameMatcher.java               # fuzzy name matching (Soundex + edit distance)
 │       │   │   └── RecordingCleanupService.java   # disk cleanup
 │       │   ├── model/                       # MeetingRecording, Transcript, Summary, JobStatus
 │       │   └── repository/
@@ -768,11 +792,10 @@ video conferencing/
 
 | Method | Endpoint | Body | Response |
 |--------|----------|------|----------|
-| `POST` | `/api/recordings/upload` | `multipart: audio (file), meetingId` | `"Recording uploaded successfully"` → triggers async AI pipeline |
+| `POST` | `/api/recordings/upload` | `multipart: audio (file), meetingId, startedMsAgo` | Triggers async AI pipeline for this speaker's track |
 | `GET` | `/api/meetings/{meetingId}/summary/status` | — | `{status, message}` — `PENDING / PROCESSING / COMPLETED / FAILED` |
 | `GET` | `/api/meetings/{meetingId}/summary` | — | Structured summary JSON (when `COMPLETED`) |
-| `POST` | `/api/admin/recordings/cleanup` | — | `{message, deletedFiles}` (deletes all recordings) |
-| `GET` | `/api/admin/recordings/disk-usage` | — | `{bytes, megabytes}` |
+| `POST` | `/api/ai/ask` | `{question, meetingId?, history?}` | `{answer, provider, sources: [{n, meetingId, title, date, snippet, score}]}` |
 
 The summary JSON has the shape:
 
@@ -781,7 +804,7 @@ The summary JSON has the shape:
   "executiveSummary": "…",
   "keyPoints": ["…"],
   "decisions": ["…"],
-  "actionItems": ["…"],
+  "actionItems": [{"owner": "…", "task": "…", "deadline": "…"}],
   "risks": ["…"],
   "openQuestions": ["…"],
   "followUps": ["…"]
@@ -944,29 +967,33 @@ App.tsx
 │   meeting_recordings     │  │   meeting_transcripts    │  │   meeting_summaries      │
 ├──────────────────────────┤  ├──────────────────────────┤  ├──────────────────────────┤
 │ id            BIGINT PK  │  │ id            BIGINT PK  │  │ id            BIGINT PK  │
-│ meeting_id    UNIQUE     │  │ meeting_id    UNIQUE     │  │ meeting_id    UNIQUE     │
-│ recording_path TEXT      │  │ transcript_text TEXT     │  │ summary_json  TEXT       │
-│ created_at    DATETIME   │  │ status        ENUM       │  │ model         VARCHAR    │
-└──────────────────────────┘  │ error_message VARCHAR    │  │ status        ENUM       │
+│ meeting_id (one per user)│  │ meeting_id    UNIQUE     │  │ meeting_id    UNIQUE     │
+│ user_id, speaker         │  │ transcript_text TEXT     │  │ summary_json  TEXT       │
+│ started_at TIMESTAMPTZ   │  │ status        ENUM       │  │ model         VARCHAR    │
+│ segments_json TEXT       │  │ error_message VARCHAR    │  │ status        ENUM       │
+└──────────────────────────┘  │                          │  │                          │
                               └──────────────────────────┘  │ error_message VARCHAR    │
    status ENUM (JobStatus):                                  └──────────────────────────┘
    PENDING · PROCESSING · COMPLETED · FAILED
+
+   rag.meeting_chunks — id, content, metadata (meetingId, title, date, chunk), embedding VECTOR(768), HNSW cosine index
 ```
 
 ---
 
 ## 🚀 Getting Started
 
-MeetSpace runs as four services. For the full experience (including AI summaries) start all four; for a basic video call you only need the Backend, Frontend, and a LiveKit server.
+MeetSpace runs as four services. For the full experience (including AI summaries and the chatbot) start all four; for a basic video call you only need the Backend, Frontend, and a LiveKit server.
 
 ### Prerequisites
 
-- **Java 21** (OpenJDK or Oracle) + **Maven**
+- **Java 17+** + **Maven**
 - **Node.js 20+** and npm
-- **MySQL 8.x** running locally
+- A **Supabase** project (free tier is fine) — Postgres with the `vector` extension
 - **Python 3.10+** (for the AI transcription service)
 - **Docker + Docker Compose** (for self-hosted LiveKit) — *or* a **LiveKit Cloud account** ([livekit.io](https://livekit.io))
-- **Google Gemini API key** ([aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)) — only needed for AI summaries
+- **Ollama** ([ollama.com](https://ollama.com)) with `ollama pull qwen3:4b-instruct` and `ollama pull nomic-embed-text`
+- Optional: a **Groq API key** ([console.groq.com](https://console.groq.com)) as the fallback LLM
 
 ### 0. Clone the repository
 
@@ -983,12 +1010,12 @@ You can either self-host with Docker (recommended for local recording) or use Li
 
 ```bash
 cd LiveKit
-docker compose up -d        # starts livekit (7880), redis (6379), egress (9090)
+docker compose up -d livekit redis   # starts livekit (7880) and redis (6379)
 ```
 
-This uses the dev credentials in `livekit.yaml` (`devkey` / `devsecret_…`). For other devices on your LAN, set `rtc.node_ip` in `livekit.yaml` to this machine's LAN IP. See `LiveKit/README-RECORDING.md` for the recording setup.
+This uses the dev credentials in `livekit.yaml` (`devkey` / `devsecret_…`). For other devices on your LAN, set `rtc.node_ip` in `livekit.yaml` to this machine's LAN IP.
 
-**Option B — LiveKit Cloud:** create a project at [livekit.io](https://livekit.io) and grab your API key, secret, and `wss://` URL. *(Note: the Cloud free tier does not support Egress recording, so AI summaries require the self-hosted Egress or a paid plan.)*
+**Option B — LiveKit Cloud:** create a project at [livekit.io](https://livekit.io) and grab your API key, secret, and `wss://` URL.
 
 ### 2. Setup the Backend
 
@@ -996,34 +1023,25 @@ This uses the dev credentials in `livekit.yaml` (`devkey` / `devsecret_…`). Fo
 cd Backend
 ```
 
-Create `src/main/resources/application.properties`:
+`application.properties` is already in the repo and reads secrets from environment variables. Copy `.env.example` to `Backend/.env` (loaded at startup by `DotenvInitializer`) and fill it in:
 
-```properties
-# Database
-spring.datasource.url=jdbc:mysql://localhost:3306/meetspace?createDatabaseIfNotExist=true
-spring.datasource.username=root
-spring.datasource.password=your_password
-spring.jpa.hibernate.ddl-auto=update
+```env
+# LiveKit (self-hosted dev defaults shown)
+API_KEY=devkey
+API_SECRET=devsecret_this_is_a_long_secret_key_for_livekit_server_32chars
+API_URL=ws://localhost:7880
 
-# App JWT
-app.jwt.secret=your-256-bit-secret-key-minimum-32-characters-long
-app.jwt.expiration-ms=3600000
+# Supabase: Project Settings → Database → connection string (URI)
+SUPABASE_DB_URL=postgresql://postgres.xxxx:password@aws-0-region.pooler.supabase.com:5432/postgres
 
-# LiveKit  (self-hosted dev defaults shown — swap for Cloud values if using Option B)
-livekit.api.key=devkey
-livekit.api.secret=devsecret_this_is_a_long_secret_key_for_livekit_server_32chars
-livekit.url=ws://localhost:7880
+# Optional: cloud fallback LLM
+GROQ_API_KEY=gsk_...
 
-# AI pipeline
-gemini.api.key=YOUR_GEMINI_API_KEY
-gemini.model=gemini-2.0-flash
-recording.output.dir=./recordings
-# Command the backend runs to transcribe. Point it at the AI venv's python + transcribe.py.
-# Windows example (adjust paths):
-whisper.command=AI\\.venv\\Scripts\\python.exe AI\\transcribe.py --input "%INPUT%" --model base
+# Command that runs the transcriber (%s = audio file)
+WHISPER_COMMAND="AI/.venv/Scripts/python.exe" "AI/transcribe.py" --input "%s" --model base --device cpu --compute_type int8
 ```
 
-> `whisper.command` is invoked via `ProcessBuilder` (`cmd /c` on Windows). It must run `transcribe.py` against the uploaded audio file and print the transcript to stdout. Confirm the exact placeholder/argument convention in `LocalWhisperServiceImpl.java`.
+Flyway creates the `meetspace` schema on first start; the `rag` vector table is created automatically by Spring AI.
 
 Run:
 
@@ -1053,7 +1071,7 @@ You don't run this as a server — the backend invokes `transcribe.py` directly 
 python transcribe.py --input path/to/audio.wav --model base
 ```
 
-The first run downloads the Whisper model weights. Gemini summarization is called by the backend over HTTP using `gemini.api.key`.
+The first run downloads the Whisper model weights. Summaries and answers come from Ollama (local) or Groq, called by the backend through Spring AI.
 
 ### 4. Setup the Frontend
 
@@ -1079,7 +1097,7 @@ Frontend starts at `http://localhost:5173`
 
 ### 5. Open in browser
 
-Navigate to `http://localhost:5173`, sign up, create a room, and start your meeting! When the host ends the meeting, the recording is uploaded and the AI summary becomes available shortly after via the summary endpoints.
+Navigate to `http://localhost:5173`, sign up, create a room, and start your meeting! When people leave, each one's audio is uploaded and the AI summary appears shortly after. Then open **Ask** to question your past meetings.
 
 ---
 
@@ -1089,18 +1107,16 @@ Navigate to `http://localhost:5173`, sign up, create a room, and start your meet
 
 | Variable | Description | Example |
 |----------|-------------|---------|
-| `spring.datasource.url` | MySQL connection URL | `jdbc:mysql://localhost:3306/meetspace` |
-| `spring.datasource.username` | DB username | `root` |
-| `spring.datasource.password` | DB password | `your_password` |
+| `SUPABASE_DB_URL` | Supabase Postgres URI (`postgresql://user:pass@host:port/db`) | from Supabase dashboard |
 | `app.jwt.secret` | Secret for APP JWT signing (min 32 chars) | `my-super-secret-key-for-jwt-signing` |
-| `app.jwt.expiration-ms` | APP JWT lifetime in ms | `3600000` (1 hour) |
-| `livekit.api.key` | LiveKit API Key | `devkey` / `APIxxxxxxxx` |
-| `livekit.api.secret` | LiveKit API Secret | `devsecret_…` |
-| `livekit.url` | LiveKit server WebSocket URL | `ws://localhost:7880` / `wss://your-project.livekit.cloud` |
-| `gemini.api.key` | Google Gemini API key (for summaries) | `AIza…` |
-| `gemini.model` | Gemini model to use | `gemini-2.0-flash` |
+| `app.jwt.expiration-ms` | APP JWT lifetime in ms | `86400000` (24 hours) |
+| `API_KEY` / `API_SECRET` | LiveKit API key and secret | `devkey` / `devsecret_…` |
+| `API_URL` | LiveKit server WebSocket URL | `ws://localhost:7880` / `wss://your-project.livekit.cloud` |
+| `OLLAMA_BASE_URL` | Ollama server | `http://localhost:11434` |
+| `GROQ_API_KEY` | Groq key for the fallback LLM (optional) | `gsk_…` |
+| `rag.top-k` / `rag.min-score` | Chunks per answer / similarity cutoff | `6` / `0.56` |
 | `recording.output.dir` | Where uploaded recordings are stored | `./recordings` |
-| `whisper.command` | Command to run the Python transcriber | `…python.exe AI/transcribe.py …` |
+| `WHISPER_COMMAND` | Command to run the Python transcriber | `…python.exe AI/transcribe.py …` |
 
 ### Frontend (`.env`)
 
@@ -1113,7 +1129,7 @@ Navigate to `http://localhost:5173`, sign up, create a room, and start your meet
 
 ## ✨ Features
 
-- [x] **User Authentication** — Signup/Login with JWT
+- [x] **User Authentication** — Signup/Login with JWT; WebSocket connections and room topics also check the JWT and membership
 - [x] **Room Management** — Create, join, leave, close rooms
 - [x] **Zoom-style Meeting IDs** — `abc-defg-hij` format
 - [x] **HD Video Conferencing** — LiveKit SFU with simulcast
@@ -1126,7 +1142,9 @@ Navigate to `http://localhost:5173`, sign up, create a room, and start your meet
 - [x] **Hand Raise** — Raise/lower hand with real-time broadcast
 - [x] **Participant List** — See everyone's mic/camera status
 - [x] **Role-based Controls** — Host can end meeting for all
-- [x] **AI Meeting Summaries** — Auto transcription (Whisper) + structured summary (Gemini)
+- [x] **AI Meeting Summaries** — Local transcription (Whisper) + structured summary (Ollama, Groq fallback)
+- [x] **Speaker Attribution** — One audio track per participant, merged by time, so the AI knows who said what
+- [x] **Ask Your Meetings** — RAG chatbot over past meetings with numbered citations (Spring AI + pgvector)
 - [x] **Action Items & Decisions** — Extracted automatically from the conversation
 - [x] **Auto Recording Cleanup** — Recordings deleted after processing to save disk
 - [x] **Unread Message Badge** — Chat notification counter

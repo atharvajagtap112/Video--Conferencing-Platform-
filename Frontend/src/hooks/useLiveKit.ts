@@ -32,7 +32,8 @@ export function useLiveKit() {
         );
         navigate(`/room/${response.meetingId}`);
       } catch {
-        // Error handled by axios interceptor
+        // The interceptor already told the user why; show the room page's error screen instead of an endless spinner.
+        dispatch(setConnectionStatus("error"));
       } finally {
         setIsJoining(false);
       }
@@ -114,7 +115,7 @@ export function useLiveKit() {
       }
 
       dispatch(setConnectionStatus("error"));
-      toast.error("Connection to media server failed.");
+      toast.error("Can't reach the media server (LiveKit). Make sure it is running, then try again.");
     },
     [dispatch]
   );

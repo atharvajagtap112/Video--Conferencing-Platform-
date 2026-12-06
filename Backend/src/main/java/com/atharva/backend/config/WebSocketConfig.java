@@ -2,7 +2,12 @@ package com.atharva.backend.config;
 
 
 
+import com.atharva.backend.auth.JwtService;
+import com.atharva.backend.auth.entity.User;
+import com.atharva.backend.repository.ParticipantRepository;
+import com.atharva.backend.repository.UserRepository;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.messaging.MessagingException;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.simp.config.ChannelRegistration;
@@ -16,6 +21,18 @@ import org.springframework.web.socket.config.annotation.*;
 @Configuration
 @EnableWebSocketMessageBroker
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
+
+    private static final String ROOM_TOPIC = "/topic/room-";
+
+    private final JwtService jwtService;
+    private final UserRepository userRepository;
+    private final ParticipantRepository participantRepository;
+
+    public WebSocketConfig(JwtService jwtService, UserRepository userRepository, ParticipantRepository participantRepository) {
+        this.jwtService = jwtService;
+        this.userRepository = userRepository;
+        this.participantRepository = participantRepository;
+    }
 
     @Override
     public void configureMessageBroker(MessageBrokerRegistry registry) {
@@ -69,19 +86,29 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
         registration.interceptors(new ChannelInterceptor() {
             @Override
             public Message<?> preSend(Message<?> message, MessageChannel channel) {
-                StompHeaderAccessor accessor =
-                        MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
+                StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
+                if (accessor == null || accessor.getCommand() == null) return message;
 
-                if (accessor != null &&
-                        StompCommand.CONNECT.equals(accessor.getCommand())) {
-
-                    // Client sends JWT or username in STOMP headers
-                    String username = accessor.getFirstNativeHeader("username");
-
-                    if (username != null) {
-                        // Set the Principal — this is what convertAndSendToUser uses
-                        accessor.setUser(new StompPrincipal(username));
+                switch (accessor.getCommand()) {
+                    case CONNECT -> {
+                        // Identity comes from the JWT, never from a header the client could set to anyone's name.
+                        String auth = accessor.getFirstNativeHeader("Authorization");
+                        String token = auth != null && auth.startsWith("Bearer ") ? auth.substring(7) : null;
+                        if (token == null || !jwtService.isTokenValid(token)) throw new MessagingException("Unauthorized");
+                        User user = userRepository.findById(jwtService.extractUserId(token))
+                                .orElseThrow(() -> new MessagingException("Unauthorized"));
+                        accessor.setUser(new StompPrincipal(user.getUsername()));
                     }
+                    case SUBSCRIBE -> {
+                        String dest = accessor.getDestination();
+                        if (dest != null && dest.startsWith(ROOM_TOPIC)) {
+                            if (accessor.getUser() == null
+                                    || !participantRepository.isMember(accessor.getUser().getName(), dest.substring(ROOM_TOPIC.length()))) {
+                                throw new MessagingException("Not a participant of this meeting");
+                            }
+                        }
+                    }
+                    default -> { }
                 }
                 return message;
             }

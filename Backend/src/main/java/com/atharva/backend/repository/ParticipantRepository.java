@@ -29,6 +29,10 @@ public interface ParticipantRepository extends JpaRepository<Participant, Long> 
 
     boolean existsByUserAndMeetingRoom(User user, MeetingRoom room);
 
+    /** Was this user ever in this meeting? Guards room chat and signaling over WebSocket. */
+    @Query("select count(p) > 0 from Participant p where p.user.username = :username and p.meetingRoom.meetingId = :meetingId")
+    boolean isMember(@Param("username") String username, @Param("meetingId") String meetingId);
+
 
     @Query("""
         select p from Participant p

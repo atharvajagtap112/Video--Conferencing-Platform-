@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { summaryApi } from "@/api/summary.api";
+import { AskMeetings } from "@/components/ai/AskMeetings";
 import { Button } from "@/components/ui/button";
 import { motion } from "framer-motion";
 import {
@@ -92,7 +93,7 @@ export default function MeetingSummary() {
               active={status === "PROCESSING"}
             />
             <StepItem
-              label="Generating summary (Gemini)"
+              label="Generating summary"
               done={false}
               active={false}
             />
@@ -285,6 +286,14 @@ export default function MeetingSummary() {
                 </ul>
               </SummaryCard>
             )}
+
+            <section
+              className="rounded-xl border border-white/10 p-5"
+              style={{ background: "linear-gradient(180deg, rgba(109,92,240,0.08), rgba(255,255,255,0.02))" }}
+            >
+              <h2 className="mb-3 text-lg font-semibold">Ask about this meeting</h2>
+              <AskMeetings meetingId={meetingId} compact />
+            </section>
           </div>
         )}
       </motion.div>

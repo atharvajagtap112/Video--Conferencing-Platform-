@@ -40,11 +40,11 @@ public class WebSocketEventListener {
     public void handleConnect(SessionConnectEvent event) {
         StompHeaderAccessor accessor = StompHeaderAccessor.wrap(event.getMessage());
         String sessionId = accessor.getSessionId();
-        // Client should send custom headers: "username" and "meetingId"
-        String username = accessor.getFirstNativeHeader("username");
+        // Who it is comes from the JWT checked in WebSocketConfig; the client only says which meeting.
+        String username = event.getUser() != null ? event.getUser().getName() : null;
         String meetingId = accessor.getFirstNativeHeader("meetingId");
 
-        if (username != null && meetingId != null) {
+        if (username != null && meetingId != null && participantRepository.isMember(username, meetingId)) {
             activeSessions.put(sessionId, new SessionInfo(username, meetingId));
 
             roomRepository.findByMeetingId(meetingId).ifPresent(room -> {

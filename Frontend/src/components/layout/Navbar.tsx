@@ -5,6 +5,7 @@ import {
   LogOut,
   User,
   History,
+  Sparkles,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -45,6 +46,13 @@ export function Navbar() {
           {isAuthenticated && user ? (
             <>
               
+
+              <Button variant="ghost" size="sm" asChild>
+                <Link to="/ask" className="flex items-center gap-2">
+                  <Sparkles className="h-4 w-4" />
+                  Ask
+                </Link>
+              </Button>
 
               <Button variant="ghost" size="sm" asChild>
                 <Link to="/meeting/history" className="flex items-center gap-2">

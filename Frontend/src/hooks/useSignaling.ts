@@ -26,8 +26,6 @@ export function useSignaling() {
     const client = new Client({
       webSocketFactory: () => new SockJS(wsUrl),
       connectHeaders: {},
-      // SockJS doesn't support STOMP connect headers natively,
-      // so we pass them as custom headers during the CONNECT frame
       onConnect: () => {
         // Subscribe to the room topic
         client.subscribe(`/topic/room-${meetingId}`, (message) => {
@@ -51,7 +49,7 @@ export function useSignaling() {
       },
       onStompError: (frame) => {
         console.error("STOMP error:", frame.headers["message"]);
-        toast.error("Signaling connection error.");
+        toast.error("Chat is unavailable right now. Video and audio still work.");
       },
       onWebSocketClose: () => {
         console.warn("WebSocket connection closed.");
@@ -61,11 +59,10 @@ export function useSignaling() {
       heartbeatOutgoing: 10000,
     });
 
-    // Inject custom STOMP headers (username + meetingId)
-    // These are read by WebSocketEventListener on the backend
+    // The server identifies us from the JWT (never from a name we send) and only lets meeting members in.
     client.beforeConnect = async () => {
       client.connectHeaders = {
-        username: user.username,
+        Authorization: `Bearer ${localStorage.getItem("token") ?? ""}`,
         meetingId: meetingId,
       };
     };

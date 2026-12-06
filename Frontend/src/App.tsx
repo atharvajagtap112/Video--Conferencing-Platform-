@@ -12,6 +12,7 @@ import Dashboard from "@/pages/Dashboard";
 import Room from "@/pages/Room";
 import MeetingHistoryPage from "@/pages/MeetingHistoryPage";
 import MeetingSummary from "@/pages/MeetingSummary";
+import AskPage from "@/pages/AskPage";
 import { AuthGuard } from "@/components/auth/AuthGuard";
 
 export default function App() {
@@ -84,6 +85,15 @@ export default function App() {
           element={
             <AuthGuard>
               <MeetingSummary />
+            </AuthGuard>
+          }
+        />
+
+        <Route
+          path="/ask"
+          element={
+            <AuthGuard>
+              <AskPage />
             </AuthGuard>
           }
         />

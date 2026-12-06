@@ -15,9 +15,6 @@ api.interceptors.request.use(
     const token = localStorage.getItem("token");
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
-      console.log("✅ Axios: Attaching token to request:", config.url, "Token:", token.substring(0, 20) + "...");
-    } else {
-      console.warn("⚠️ Axios: No token found in localStorage for request:", config.url);
     }
     return config;
   },
@@ -34,7 +31,8 @@ api.interceptors.response.use(
       const message =
         (typeof data === "string"
           ? data
-          : (data as { message?: string })?.message) || error.message;
+          : (data as { message?: string; detail?: string })?.message ??
+            (data as { detail?: string })?.detail) || error.message;
 
       // Login/signup failures are not "session expired" — let the forms show
       // the field-level error themselves instead of clearing auth here.
@@ -43,39 +41,22 @@ api.interceptors.response.use(
       }
 
       if (status === 401) {
-        // Token expired or invalid — clear auth
-        // Don't redirect here, let the AuthGuard handle it
-        console.error("❌ 401 Unauthorized - Clearing auth");
-        console.error("Request URL:", error.config?.url);
-        console.error("Response:", error.response?.data);
-        
+        // No or expired login: clear it and let the AuthGuard send the user to the login page.
         localStorage.removeItem("token");
         localStorage.removeItem("user");
-        
-        // Dispatch a custom event that the app can listen to
-        window.dispatchEvent(new CustomEvent('auth:logout'));
-        
+        window.dispatchEvent(new CustomEvent("auth:logout"));
         toast.error("Session expired. Please log in again.");
       } else if (status === 403) {
-        console.error("❌ 403 Forbidden - Access denied");
-        console.error("Request URL:", error.config?.url);
-        
-        // If trying to join a closed room, just show a toast (don't clear auth)
-        if (error.config?.url?.includes('/join')) {
-          console.log("Room is closed or you don't have access");
-          toast.error("This meeting has ended or you don't have access.");
-        } else {
-          // For other 403 errors, clear auth
-          console.error("This usually means your token is valid but the user doesn't exist in the database.");
-          console.error("Solution: Clear localStorage and signup again.");
-          toast.error("Access denied. Please log in again.");
-          
-          localStorage.removeItem("token");
-          localStorage.removeItem("user");
-          window.dispatchEvent(new CustomEvent('auth:logout'));
-        }
+        // Logged in, but not allowed (closed meeting, someone else's meeting): say why, keep the session.
+        toast.error(message || "You don't have access to this.");
+      } else if (!error.response) {
+        toast.error(
+          error.code === "ECONNABORTED"
+            ? "The server took too long to answer. Please try again."
+            : "Can't reach the server. Check that the backend is running."
+        );
       } else if (status && status >= 500) {
-        toast.error("Server error. Please try again later.");
+        toast.error(message || "Server error. Please try again later.");
       } else if (message) {
         toast.error(message);
       }

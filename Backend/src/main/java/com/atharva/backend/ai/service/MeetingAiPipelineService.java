@@ -2,13 +2,24 @@ package com.atharva.backend.ai.service;
 
 import com.atharva.backend.ai.model.*;
 import com.atharva.backend.ai.repository.*;
+import com.atharva.backend.ai.service.LocalWhisperService.Segment;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
 /**
- * Orchestrates the full AI pipeline: transcription → summarization.
- * Runs asynchronously so the HTTP request (closeRoom) returns immediately.
+ * Each participant's browser uploads only its own microphone when they leave. Every upload is transcribed and stored
+ * with the speaker's name, then the meeting's transcript is rebuilt from all uploads in time order ("Name: text"),
+ * re-indexed for "Ask your meetings" and summarized again, so the last person to leave gets the complete summary.
  */
 @Service
 @Slf4j
@@ -16,10 +27,13 @@ public class MeetingAiPipelineService {
 
     private final MeetingTranscriptRepository transcriptRepo;
     private final MeetingSummaryRepository summaryRepo;
+    private final MeetingRecordingRepository recordingRepo;
     private final LocalWhisperService whisper;
-    private final GeminiSummaryService gemini;
+    private final MeetingSummarizer summarizer;
+    private final MeetingRagService rag;
+    private final JsonMapper json;
 
-    /** Valid, empty summary used when nobody spoke (matches Gemini's JSON shape). */
+    /** Valid, empty summary used when nobody spoke (same JSON shape the summarizer returns). */
     private static final String EMPTY_SUMMARY_JSON = """
             {
               "executiveSummary": "No speech was detected in this meeting, so there is nothing to summarize.",
@@ -31,145 +45,122 @@ public class MeetingAiPipelineService {
               "followUps": []
             }""";
 
-    public MeetingAiPipelineService(
-            MeetingTranscriptRepository transcriptRepo,
-            MeetingSummaryRepository summaryRepo,
-            LocalWhisperService whisper,
-            GeminiSummaryService gemini
-    ) {
+    /** One speaker's upload: where it sits on the meeting's clock and what they said. */
+    record Track(String speaker, Instant startedAt, List<Segment> segments) {}
+
+    public MeetingAiPipelineService(MeetingTranscriptRepository transcriptRepo, MeetingSummaryRepository summaryRepo,
+                                    MeetingRecordingRepository recordingRepo, LocalWhisperService whisper,
+                                    MeetingSummarizer summarizer, MeetingRagService rag, JsonMapper json) {
         this.transcriptRepo = transcriptRepo;
         this.summaryRepo = summaryRepo;
+        this.recordingRepo = recordingRepo;
         this.whisper = whisper;
-        this.gemini = gemini;
+        this.summarizer = summarizer;
+        this.rag = rag;
+        this.json = json;
     }
 
+    // ponytail: one pipeline at a time across all meetings (the local model runs one request at a time anyway);
+    // per-meeting locks if summaries move to a hosted model.
     @Async
-    public void run(String meetingId, String audioFilePath) {
-        log.info("AI pipeline started for meeting {} — audio: {}", meetingId, audioFilePath);
-
-        // Check if recording file exists
-        if (!java.nio.file.Files.exists(java.nio.file.Paths.get(audioFilePath))) {
-            log.error("❌ Recording file not found: {}", audioFilePath);
-            log.error("❌ This usually means LiveKit Egress (recording) is not available.");
-            log.error("❌ LiveKit Cloud free tier does not support recording.");
-            log.error("❌ To enable AI summaries: Use self-hosted LiveKit or upgrade to paid plan.");
-            
-            // Mark as failed with helpful message
-            MeetingSummary sm = summaryRepo.findByMeetingId(meetingId)
-                    .orElseGet(() -> {
-                        var x = new MeetingSummary();
-                        x.setMeetingId(meetingId);
-                        return x;
-                    });
-            sm.setStatus(JobStatus.FAILED);
-            sm.setErrorMessage("Recording not available. LiveKit Cloud free tier does not support recording. Use self-hosted LiveKit or upgrade to enable AI summaries.");
-            summaryRepo.save(sm);
-            return;
-        }
-
-        // Get or create transcript/summary rows
-        MeetingTranscript tr = transcriptRepo.findByMeetingId(meetingId)
-                .orElseGet(() -> {
-                    var x = new MeetingTranscript();
-                    x.setMeetingId(meetingId);
-                    return x;
-                });
-        MeetingSummary sm = summaryRepo.findByMeetingId(meetingId)
-                .orElseGet(() -> {
-                    var x = new MeetingSummary();
-                    x.setMeetingId(meetingId);
-                    return x;
-                });
-
-        // Idempotency: skip if already in-progress or completed
-        if (sm.getStatus() == JobStatus.PROCESSING || sm.getStatus() == JobStatus.COMPLETED) {
-            log.info("Pipeline already {} for meeting {} — skipping", sm.getStatus(), meetingId);
-            return;
-        }
+    public synchronized void run(String meetingId, Long userId, String speaker, Instant startedAt, String audioFilePath) {
+        log.info("AI pipeline started for meeting {} ({}'s recording)", meetingId, speaker);
+        MeetingTranscript tr = transcriptRepo.findByMeetingId(meetingId).orElseGet(() -> {
+            var x = new MeetingTranscript();
+            x.setMeetingId(meetingId);
+            return x;
+        });
+        MeetingSummary sm = summaryRepo.findByMeetingId(meetingId).orElseGet(() -> {
+            var x = new MeetingSummary();
+            x.setMeetingId(meetingId);
+            return x;
+        });
 
         try {
-            // ── Step 1: Transcribe ──
             tr.setStatus(JobStatus.PROCESSING);
             tr = transcriptRepo.save(tr);
-            
             sm.setStatus(JobStatus.PROCESSING);
             sm = summaryRepo.save(sm);
 
-            log.info("Transcribing audio for meeting {}...", meetingId);
-            String transcript = whisper.transcribe(audioFilePath);
+            // ── Step 1: transcribe this speaker and keep their segments ──
+            List<Segment> segments = whisper.transcribe(audioFilePath);
+            MeetingRecording rec = new MeetingRecording();
+            rec.setMeetingId(meetingId);
+            rec.setUserId(userId);
+            rec.setSpeaker(speaker);
+            rec.setStartedAt(startedAt);
+            rec.setSegmentsJson(json.writeValueAsString(segments));
+            recordingRepo.save(rec);
 
-            if (transcript == null || transcript.isBlank()) {
-                // Nobody spoke — a silent meeting is a valid outcome, not a failure.
-                // Complete with an empty summary and skip Gemini (nothing to send).
-                log.info("No speech detected for meeting {} — completing with empty summary", meetingId);
-
-                tr.setTranscriptText("");
-                tr.setStatus(JobStatus.COMPLETED);
-                transcriptRepo.save(tr);
-
-                sm.setSummaryJson(EMPTY_SUMMARY_JSON);
-                sm.setModel("none");
-                sm.setStatus(JobStatus.COMPLETED);
-                summaryRepo.save(sm);
-
-                deleteRecordingFile(audioFilePath);
-                return;
-            }
-
+            // ── Step 2: rebuild the whole meeting's transcript from every upload ──
+            List<Track> tracks = recordingRepo.findByMeetingId(meetingId).stream()
+                    .map(r -> new Track(r.getSpeaker(), r.getStartedAt(),
+                            json.readValue(r.getSegmentsJson(), new TypeReference<List<Segment>>() {})))
+                    .toList();
+            String transcript = buildTranscript(tracks);
             tr.setTranscriptText(transcript);
+            tr.setErrorMessage(null);
             tr.setStatus(JobStatus.COMPLETED);
             transcriptRepo.save(tr);
-            log.info("Transcription completed for meeting {} — {} chars", meetingId, transcript.length());
+            log.info("Transcript for meeting {} rebuilt from {} recording(s) — {} chars", meetingId, tracks.size(), transcript.length());
 
-            // ── Step 2: Summarize ──
-            log.info("Summarizing transcript for meeting {}...", meetingId);
-            String summaryJson = gemini.summarizeJson(transcript);
-
-            sm.setSummaryJson(summaryJson);
-            sm.setModel("gemini");
+            if (transcript.isBlank()) {
+                // Nobody spoke: a valid outcome, not a failure. Skip the LLM.
+                sm.setSummaryJson(EMPTY_SUMMARY_JSON);
+                sm.setModel("none");
+            } else {
+                rag.index(meetingId, transcript); // replaces this meeting's earlier chunks; never fails the pipeline
+                LlmClient.Reply summary = summarizer.summarize(transcript);
+                sm.setSummaryJson(summary.text());
+                sm.setModel(summary.provider());
+            }
+            sm.setErrorMessage(null);
             sm.setStatus(JobStatus.COMPLETED);
             summaryRepo.save(sm);
             log.info("Summary completed for meeting {}", meetingId);
-
-            // ── Step 3: Delete recording file ──
-            deleteRecordingFile(audioFilePath);
-
         } catch (Exception e) {
-            String err = e.getClass().getSimpleName() + ": " +
-                    (e.getMessage() == null ? "Unknown error" : e.getMessage());
+            String err = e.getClass().getSimpleName() + ": " + (e.getMessage() == null ? "Unknown error" : e.getMessage());
             if (err.length() > 500) err = err.substring(0, 500);
-
             log.error("AI pipeline failed for meeting {}: {}", meetingId, err, e);
-
             tr.setStatus(JobStatus.FAILED);
             tr.setErrorMessage(err);
             transcriptRepo.save(tr);
-
             sm.setStatus(JobStatus.FAILED);
             sm.setErrorMessage(err);
             summaryRepo.save(sm);
-
-            // ── Delete recording even on failure to save space ──
-            deleteRecordingFile(audioFilePath);
+        } finally {
+            try {
+                Files.deleteIfExists(Path.of(audioFilePath)); // the segments are kept; the audio isn't needed
+            } catch (Exception e) {
+                log.warn("Failed to delete recording file {}: {}", audioFilePath, e.getMessage());
+            }
         }
     }
 
-    /**
-     * Deletes the recording file after processing to save disk space.
-     * Safe to call even if file doesn't exist.
-     */
-    private void deleteRecordingFile(String audioFilePath) {
-        try {
-            java.nio.file.Path path = java.nio.file.Paths.get(audioFilePath);
-            if (java.nio.file.Files.exists(path)) {
-                java.nio.file.Files.delete(path);
-                log.info("Deleted recording file: {}", audioFilePath);
-            } else {
-                log.warn("Recording file not found for deletion: {}", audioFilePath);
+    /** Interleaves every speaker's segments by real time; consecutive segments from one speaker become one line. */
+    static String buildTranscript(List<Track> tracks) {
+        record Line(long at, String speaker, String text) {}
+        List<Line> lines = new ArrayList<>();
+        for (Track t : tracks) {
+            for (Segment s : t.segments()) {
+                if (s.text() != null && !s.text().isBlank()) {
+                    lines.add(new Line(t.startedAt().toEpochMilli() + Math.round(s.start() * 1000), t.speaker(), s.text().strip()));
+                }
             }
-        } catch (Exception e) {
-            log.error("Failed to delete recording file: {} — {}", audioFilePath, e.getMessage());
-            // Don't throw — deletion failure shouldn't break the pipeline
         }
+        lines.sort(Comparator.comparingLong(Line::at));
+
+        StringBuilder out = new StringBuilder();
+        String last = null;
+        for (Line l : lines) {
+            if (l.speaker().equals(last)) {
+                out.append(' ').append(l.text());
+            } else {
+                if (last != null) out.append('\n');
+                out.append(l.speaker()).append(": ").append(l.text());
+                last = l.speaker();
+            }
+        }
+        return out.toString();
     }
 }

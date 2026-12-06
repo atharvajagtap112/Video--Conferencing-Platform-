@@ -73,4 +73,17 @@ public class LiveKitService {
             throw new RuntimeException("SFU token generation failed", e);
         }
     }
+
+    /** Ends the call for everyone. Best-effort: the room is already closed in our database either way. */
+    public void endRoom(String roomName) {
+        try {
+            String httpUrl = livekitUrl.replaceFirst("^ws", "http"); // ws://host:7880 → http://host:7880 (wss → https)
+            var response = RoomServiceClient.createClient(httpUrl, apiKey, apiSecret).deleteRoom(roomName).execute();
+            if (!response.isSuccessful() && response.code() != 404) { // 404: nobody was connected
+                log.warn("LiveKit could not end room {}: HTTP {}", roomName, response.code());
+            }
+        } catch (Exception e) {
+            log.warn("LiveKit could not end room {}: {}", roomName, e.getMessage());
+        }
+    }
 }

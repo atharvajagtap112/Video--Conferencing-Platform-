@@ -2,6 +2,7 @@ package com.atharva.backend.signaling;
 
 
 
+import com.atharva.backend.repository.ParticipantRepository;
 import com.atharva.backend.signaling.dto.SignalMessage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -9,12 +10,26 @@ import org.springframework.messaging.handler.annotation.*;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Controller;
 
+import java.security.Principal;
+
 @Controller
 @RequiredArgsConstructor
 @Slf4j
 public class SignalingController {
 
     private final SimpMessagingTemplate messagingTemplate;
+    private final ParticipantRepository participantRepository;
+
+    /** Stamps the real sender on the message; false if they may not post to this meeting. */
+    private boolean authorize(SignalMessage message, Principal principal) {
+        if (principal == null || message.getMeetingId() == null
+                || !participantRepository.isMember(principal.getName(), message.getMeetingId())) {
+            log.warn("Dropped signal from {} to meeting {}", principal == null ? "anonymous" : principal.getName(), message.getMeetingId());
+            return false;
+        }
+        message.setSenderUsername(principal.getName()); // never trust the name the client wrote
+        return true;
+    }
 
     /**
      * Main signaling endpoint.
@@ -25,7 +40,8 @@ public class SignalingController {
      *  - If targetUsername is null → broadcast to the room
      */
     @MessageMapping("/signal")
-    public void handleSignal(SignalMessage message) {
+    public void handleSignal(SignalMessage message, Principal principal) {
+        if (!authorize(message, principal)) return;
         String meetingId = message.getMeetingId();
         String target = message.getTargetUsername();
 
@@ -59,9 +75,11 @@ public class SignalingController {
     @MessageMapping("/room/{meetingId}/sdp")
     public void handleSdp(
             @DestinationVariable String meetingId,
-            SignalMessage message
+            SignalMessage message,
+            Principal principal
     ) {
         message.setMeetingId(meetingId);
+        if (!authorize(message, principal)) return;
 
         if (message.getTargetUsername() == null) {
             log.warn("SDP message without target user — dropping.");
