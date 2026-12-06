@@ -27,6 +27,11 @@ public class SignalingController {
             log.warn("Dropped signal from {} to meeting {}", principal == null ? "anonymous" : principal.getName(), message.getMeetingId());
             return false;
         }
+        String target = message.getTargetUsername();
+        if (target != null && !target.isEmpty() && !participantRepository.isMember(target, message.getMeetingId())) {
+            log.warn("Dropped private signal from {} to non-participant {}", principal.getName(), target);
+            return false; // private messages only go to people in the same meeting
+        }
         message.setSenderUsername(principal.getName()); // never trust the name the client wrote
         return true;
     }

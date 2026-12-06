@@ -23,6 +23,9 @@ import org.springframework.web.socket.config.annotation.*;
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private static final String ROOM_TOPIC = "/topic/room-";
+    private static final String USER_QUEUE = "/user/queue/signal";
+    /** Meeting ids look like abc-defg-hij (hex); anything else, wildcards included, is refused. */
+    private static final java.util.regex.Pattern MEETING_ID = java.util.regex.Pattern.compile("[A-Za-z0-9-]{1,64}");
 
     private final JwtService jwtService;
     private final UserRepository userRepository;
@@ -100,13 +103,22 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
                         accessor.setUser(new StompPrincipal(user.getUsername()));
                     }
                     case SUBSCRIBE -> {
+                        // Deny by default: the simple broker treats subscriptions as Ant patterns, so "/topic/**"
+                        // would receive every room. Only the two exact destinations the app uses are allowed.
                         String dest = accessor.getDestination();
-                        if (dest != null && dest.startsWith(ROOM_TOPIC)) {
-                            if (accessor.getUser() == null
-                                    || !participantRepository.isMember(accessor.getUser().getName(), dest.substring(ROOM_TOPIC.length()))) {
-                                throw new MessagingException("Not a participant of this meeting");
-                            }
+                        if (accessor.getUser() == null || dest == null) throw new MessagingException("Unauthorized");
+                        if (dest.equals(USER_QUEUE)) return message;
+                        String meetingId = dest.startsWith(ROOM_TOPIC) ? dest.substring(ROOM_TOPIC.length()) : "";
+                        if (!MEETING_ID.matcher(meetingId).matches()
+                                || !participantRepository.isMember(accessor.getUser().getName(), meetingId)) {
+                            throw new MessagingException("Not a participant of this meeting");
                         }
+                    }
+                    case SEND -> {
+                        // Clients may only send to @MessageMapping handlers; a direct SEND to /topic/** would skip
+                        // the controller's membership check and sender stamping.
+                        String dest = accessor.getDestination();
+                        if (dest == null || !dest.startsWith("/app/")) throw new MessagingException("Forbidden destination");
                     }
                     default -> { }
                 }
