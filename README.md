@@ -549,6 +549,18 @@ This system uses **two completely separate JWT tokens** for different purposes:
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
+### 🔒 WebSocket security
+
+The STOMP connection is locked down in `WebSocketConfig` (an inbound channel interceptor) and `SignalingController`:
+
+| Rule | Why |
+|------|-----|
+| `CONNECT` (and its alias `STOMP`) must carry a valid JWT; the user comes from the token | No one can claim another username |
+| `SUBSCRIBE` allowed only to `/user/queue/signal` and `/topic/room-{id}` for meetings you are in | The broker matches subscriptions as patterns, so `/topic/**` would otherwise receive every room |
+| `SEND` allowed only to `/app/**` | A direct send to `/topic/...` would skip the membership check and sender stamping |
+| Any other client frame (e.g. `MESSAGE`) is refused | Clients can't inject server-to-client frames |
+| The server overwrites `senderUsername`; private signals go only to members of the same meeting | Messages can't be faked or sent to outsiders |
+
 ---
 
 ## 🛠 Tech Stack
@@ -570,7 +582,7 @@ This system uses **two completely separate JWT tokens** for different purposes:
 | **LiveKit Java SDK** | SFU token generation |
 | **jjwt 0.12** | JWT creation and validation |
 | **Lombok** | Boilerplate reduction |
-| **Spring Retry** | Deadlock handling with exponential backoff |
+| **Spring `@Retryable`** (Framework 7 resilience) | Deadlock handling with exponential backoff |
 
 ### Frontend
 
@@ -610,7 +622,7 @@ This system uses **two completely separate JWT tokens** for different purposes:
 |------------|---------|
 | **LiveKit Server** | Self-hostable SFU (Docker) or LiveKit Cloud |
 | **Redis** | LiveKit room/state coordination |
-| **Docker Compose** | One-command LiveKit + Redis stack |
+| **Docker Compose** | One command runs everything: LiveKit, Redis, backend (with Whisper) and frontend (nginx) |
 
 ---
 
@@ -759,12 +771,14 @@ video conferencing/
 │   └── .venv/                           # local virtualenv (gitignored)
 │
 ├── LiveKit/                             # Self-hosted SFU (optional)
-│   ├── docker-compose.yml               # livekit + redis + egress
+│   ├── docker-compose.yml               # older LiveKit-only stack (root compose replaces it)
 │   ├── livekit.yaml                     # SFU config (ports, keys, redis)
-│   ├── egress-config/                   # recording egress config
-│   ├── recordings/                      # egress output (gitignored)
-│   └── README-RECORDING.md              # recording setup notes
+│   ├── egress-config/                   # unused (server-side recording was removed)
+│   └── README-RECORDING.md              # old recording notes
 │
+├── docker-compose.yml                   # one command: livekit + redis + backend + frontend
+├── Backend/Dockerfile                   # Maven build → JRE + Python/faster-whisper image
+├── Frontend/Dockerfile                  # Vite build → nginx
 └── README.md
 ```
 
@@ -1129,7 +1143,8 @@ Navigate to `http://localhost:5173`, sign up, create a room, and start your meet
 | `OLLAMA_BASE_URL` | Ollama server | `http://localhost:11434` |
 | `GROQ_API_KEY` | Groq key for the fallback LLM (optional) | `gsk_…` |
 | `rag.top-k` / `rag.min-score` | Chunks per answer / similarity cutoff | `6` / `0.56` |
-| `recording.output.dir` | Where uploaded recordings are stored | `./recordings` |
+| `RECORDING_DIR` | Where uploads wait for transcription (deleted after) | `./recordings` |
+| `LIVEKIT_SERVER_URL` | LiveKit address the backend itself calls, if different from the browser's (Docker) | `http://livekit:7880` |
 | `WHISPER_COMMAND` | Command to run the Python transcriber | `…python.exe AI/transcribe.py …` |
 
 ### Frontend (`.env`)
